@@ -1,0 +1,45 @@
+from pydantic_settings import BaseSettings
+from typing import List
+
+class Settings(BaseSettings):
+    # MongoDB
+    MONGODB_URL: str
+    DATABASE_NAME: str = "social_platform"
+    
+    # JWT
+    SECRET_KEY: str
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    
+    # Cloudinary
+    CLOUDINARY_CLOUD_NAME: str
+    CLOUDINARY_API_KEY: str
+    CLOUDINARY_API_SECRET: str
+    
+    # Gemini
+    GEMINI_API_KEY: str
+    
+    # Redis (Optional)
+    REDIS_URL: str = "redis://localhost:6379"
+    
+    # CORS
+    ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:19006"
+    
+    # Environment
+    ENVIRONMENT: str = "development"
+    
+    # Rate Limiting
+    RATE_LIMIT_PER_MINUTE: int = 60
+    ANON_POST_LIMIT_PER_HOUR: int = 10
+    AI_REQUEST_LIMIT_PER_HOUR: int = 20
+    
+    @property
+    def cors_origins(self) -> List[str]:
+        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")]
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+
+settings = Settings()
