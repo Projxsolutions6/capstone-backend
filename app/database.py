@@ -15,15 +15,16 @@ db = Database()
 async def connect_to_mongo():
     """Connect to MongoDB with proper SSL/TLS configuration"""
     try:
-        # Create SSL context for MongoDB Atlas
+        # Create SSL context
         ssl_context = ssl.create_default_context(cafile=certifi.where())
         ssl_context.check_hostname = False
         ssl_context.verify_mode = ssl.CERT_NONE
         
-        # Connect with SSL context and additional options
+        # Connect with SSL configuration
         db.client = AsyncIOMotorClient(
             settings.MONGODB_URL,
             tlsAllowInvalidCertificates=True,
+            tlsAllowInvalidHostnames=True,
             serverSelectionTimeoutMS=10000,
             connectTimeoutMS=10000,
             socketTimeoutMS=10000,
@@ -40,9 +41,7 @@ async def connect_to_mongo():
         
     except Exception as e:
         logger.error(f"Failed to connect to MongoDB: {e}")
-        # Don't raise - allow app to start even if DB is unavailable
-        # This prevents deployment failures
-        logger.warning("Starting without database connection - will retry on first request")
+        raise  # Re-raise to prevent app from starting without DB
 
 async def close_mongo_connection():
     """Close MongoDB connection"""
