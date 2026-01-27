@@ -22,12 +22,7 @@ async def connect_to_mongo():
         
         # Connect with SSL configuration
         db.client = AsyncIOMotorClient(
-            settings.MONGODB_URL,
-            tlsAllowInvalidCertificates=True,
-            tlsAllowInvalidHostnames=True,
-            serverSelectionTimeoutMS=10000,
-            connectTimeoutMS=10000,
-            socketTimeoutMS=10000,
+            settings.MONGODB_URL
         )
         
         db.db = db.client[settings.DATABASE_NAME]
