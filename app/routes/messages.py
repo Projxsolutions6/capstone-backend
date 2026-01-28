@@ -1,13 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query
 from typing import List
 from datetime import datetime
 from app.models import MessageSend, MessageResponse, ConversationAnalysisRequest, ConversationState
-from app.auth import get_current_user
+from app.auth import get_current_user, verify_token
 from app.database import get_database
 from app.conversation_intelligence import conversation_intelligence
+from app.websocket_manager import manager
 from bson import ObjectId
 import hashlib
 import logging
+import json
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/messages", tags=["Messaging"])
@@ -75,7 +77,8 @@ async def send_message(
     
     logger.info(f"Message sent from {sender_id} to {receiver_id}, signals detected: {[s.signal for s in signals]}")
     
-    return MessageResponse(
+    # Create response object
+    message_response = MessageResponse(
         id=str(result.inserted_id),
         conversation_id=conversation_id,
         sender_id=sender_id,
@@ -84,6 +87,27 @@ async def send_message(
         timestamp=message_doc["timestamp"],
         read=False
     )
+    
+    # REAL-TIME DELIVERY: Send message to receiver via WebSocket if online
+    if manager.is_user_online(receiver_id):
+        await manager.send_personal_message(
+            message={
+                "type": "new_message",
+                "data": {
+                    "id": str(result.inserted_id),
+                    "conversation_id": conversation_id,
+                    "sender_id": sender_id,
+                    "receiver_id": receiver_id,
+                    "content": message_data.content,
+                    "timestamp": message_doc["timestamp"].isoformat(),
+                    "read": False
+                }
+            },
+            user_id=receiver_id
+        )
+        logger.info(f"Message delivered to {receiver_id} via WebSocket")
+    
+    return message_response
 
 @router.get("/thread/{other_user_id}", response_model=List[MessageResponse])
 async def get_message_thread(
@@ -283,3 +307,126 @@ async def get_conversation_state(
         state = await conversation_intelligence.compute_conversation_state(conversation_id)
     
     return ConversationState(**state)
+
+@router.websocket("/ws")
+async def websocket_endpoint(
+    websocket: WebSocket,
+    token: str = Query(..., description="JWT access token for authentication")
+):
+    """
+    WebSocket endpoint for real-time messaging
+    
+    Connection URL: ws://localhost:8000/messages/ws?token=<access_token>
+    Production URL: wss://your-domain.com/messages/ws?token=<access_token>
+    
+    Message Types:
+    
+    1. Client -> Server:
+       {"type": "typing", "receiver_id": "user_id"}
+       {"type": "ping"}
+    
+    2. Server -> Client:
+       {"type": "new_message", "data": {...}}
+       {"type": "typing_indicator", "sender_id": "user_id", "is_typing": true}
+       {"type": "user_status", "user_id": "user_id", "online": true}
+       {"type": "pong"}
+    """
+    # Authenticate user via token
+    try:
+        token_data = verify_token(token, token_type="access")
+        user_id = token_data.user_id
+    except Exception as e:
+        logger.error(f"WebSocket authentication failed: {e}")
+        await websocket.close(code=1008, reason="Authentication failed")
+        return
+    
+    # Connect user
+    await manager.connect(websocket, user_id)
+    
+    try:
+        # Send connection confirmation
+        await websocket.send_json({
+            "type": "connected",
+            "user_id": user_id,
+            "message": "WebSocket connection established",
+            "timestamp": datetime.utcnow().isoformat()
+        })
+        
+        # Main message loop
+        while True:
+            # Receive message from client
+            data = await websocket.receive_text()
+            
+            try:
+                message = json.loads(data)
+                message_type = message.get("type")
+                
+                # Handle typing indicator
+                if message_type == "typing":
+                    receiver_id = message.get("receiver_id")
+                    is_typing = message.get("is_typing", True)
+                    
+                    if receiver_id:
+                        await manager.send_typing_indicator(
+                            sender_id=user_id,
+                            receiver_id=receiver_id,
+                            is_typing=is_typing
+                        )
+                
+                # Handle ping/pong for connection health check
+                elif message_type == "ping":
+                    await websocket.send_json({
+                        "type": "pong",
+                        "timestamp": datetime.utcnow().isoformat()
+                    })
+                
+                # Handle mark as read
+                elif message_type == "mark_read":
+                    conversation_id = message.get("conversation_id")
+                    if conversation_id:
+                        db = get_database()
+                        await db.messages.update_many(
+                            {
+                                "conversation_id": conversation_id,
+                                "receiver_id": user_id,
+                                "read": False
+                            },
+                            {"$set": {"read": True}}
+                        )
+                        
+                        # Confirm to sender
+                        await websocket.send_json({
+                            "type": "read_confirmed",
+                            "conversation_id": conversation_id,
+                            "timestamp": datetime.utcnow().isoformat()
+                        })
+                
+                else:
+                    logger.warning(f"Unknown message type: {message_type}")
+            
+            except json.JSONDecodeError:
+                logger.error(f"Invalid JSON from user {user_id}: {data}")
+            except Exception as e:
+                logger.error(f"Error processing WebSocket message: {e}")
+    
+    except WebSocketDisconnect:
+        logger.info(f"User {user_id} disconnected from WebSocket")
+    except Exception as e:
+        logger.error(f"WebSocket error for user {user_id}: {e}")
+    finally:
+        # Cleanup on disconnect
+        manager.disconnect(websocket, user_id)
+        
+        # Notify contacts that user went offline (if no other connections)
+        if not manager.is_user_online(user_id):
+            await manager.broadcast_online_status(user_id, online=False)
+
+@router.get("/online-users")
+async def get_online_users(
+    current_user = Depends(get_current_user)
+):
+    """Get list of currently online users"""
+    return {
+        "online_users": manager.get_online_users(),
+        "count": len(manager.get_online_users())
+    }
