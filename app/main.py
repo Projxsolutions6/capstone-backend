@@ -7,7 +7,7 @@ import time
 
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
-from app.routes import auth, posts, messages, ai, ml, users, content
+from app.routes import auth, posts, messages, ai, ml, users
 
 # Configure logging
 logging.basicConfig(
@@ -34,8 +34,8 @@ async def lifespan(app: FastAPI):
 # Create FastAPI app
 app = FastAPI(
     title="AI-Augmented Social Media Platform",
-    description="Production-grade backend for dual-feed social platform with AI assistance, ML recommendations, and intelligent content generation",
-    version="2.0.0",
+    description="Production-grade backend for dual-feed social platform with AI assistance, ML recommendations, real-time messaging, and secure session management",
+    version="2.1.0",
     lifespan=lifespan
 )
 
@@ -91,37 +91,131 @@ app.include_router(posts.router)
 app.include_router(messages.router)
 app.include_router(ai.router)
 app.include_router(ml.router)
-app.include_router(content.router)  # NEW: Content generation endpoints
 
 # Root endpoint
 @app.get("/")
 async def root():
-    """Root endpoint with API information"""
+    """Root endpoint with comprehensive API information"""
     return {
         "name": "AI-Augmented Social Media Platform API",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "status": "operational",
         "features": [
             "Dual-feed system (public + anonymous)",
-            "AI-powered content styling and image generation",  # NEW
-            "Intelligent post preview with multiple style options",  # NEW
+            "Mode-aware unified feed with ML ranking",
             "Conversation intelligence with signal classification",
             "AI-powered chat assistance (opt-in)",
             "ML-driven content recommendation",
             "Privacy-preserving anonymous posting",
             "Caribbean dialect support (Patois)",
-            "Robust security (JWT, rate limiting, brute-force protection)"
+            "Real-time messaging via WebSocket",
+            "Secure logout with token revocation",
+            "Multi-device session management",
+            "Robust security (JWT, rate limiting, brute-force protection, token blacklisting)"
         ],
         "endpoints": {
-            "auth": "/auth",
-            "posts": "/posts",
-            "feeds": "/feed",
-            "messages": "/messages",
-            "ai_assistance": "/ai",
-            "ml_recommendations": "/ml",
-            "content_generation": "/content"  # NEW
+            "auth": {
+                "base": "/auth",
+                "available": [
+                    "POST /auth/register - Register new user",
+                    "POST /auth/login - Login user",
+                    "POST /auth/logout - Logout current device (NEW)",
+                    "POST /auth/logout-all - Logout all devices (NEW)",
+                    "POST /auth/refresh - Refresh access token",
+                    "GET /auth/me - Get current user profile"
+                ]
+            },
+            "users": {
+                "base": "/users",
+                "available": [
+                    "POST /users/set-mode - Switch between public/anonymous mode",
+                    "GET /users/mode - Get current active mode",
+                    "GET /users/profile/{user_id} - View public profile",
+                    "PUT /users/profile - Update own profile"
+                ]
+            },
+            "posts": {
+                "base": "/posts",
+                "available": [
+                    "POST /posts - Create new post",
+                    "GET /posts/{post_id} - Get post by ID",
+                    "POST /posts/{post_id}/like - Like/unlike post",
+                    "POST /posts/{post_id}/comments - Add comment",
+                    "GET /posts/user/{user_id} - Get user's posts"
+                ]
+            },
+            "feeds": {
+                "base": "/feed",
+                "available": [
+                    "GET /feed/public - Public feed",
+                    "GET /feed/anonymous - Anonymous feed",
+                    "GET /feed/unified - Mode-aware unified feed"
+                ]
+            },
+            "messages": {
+                "base": "/messages",
+                "available": [
+                    "POST /messages/send - Send message",
+                    "GET /messages/thread/{user_id} - Get message thread",
+                    "GET /messages/conversations - List all conversations",
+                    "WS /messages/ws - WebSocket connection for real-time messaging",
+                    "GET /messages/online-users - Get currently online users"
+                ]
+            },
+            "ai_assistance": {
+                "base": "/ai",
+                "available": [
+                    "POST /ai/assist - Get AI chat assistance",
+                    "POST /ai/analyze-sentiment - Analyze message sentiment"
+                ]
+            },
+            "ml_recommendations": {
+                "base": "/ml",
+                "available": [
+                    "GET /ml/recommendations - Get personalized post recommendations",
+                    "POST /ml/track-interaction - Track user interaction for learning"
+                ]
+            }
         },
-        "documentation": "/docs"
+        "websocket": {
+            "url": "wss://capstone-backend-xu74.onrender.com/messages/ws?token=<access_token>",
+            "authentication": "Query parameter with JWT access token",
+            "features": [
+                "Real-time message delivery",
+                "Typing indicators",
+                "Online/offline status updates",
+                "Read receipts",
+                "Multi-device support",
+                "Automatic reconnection handling"
+            ]
+        },
+        "security": {
+            "authentication": "JWT Bearer tokens",
+            "token_expiry": {
+                "access_token": "30 minutes",
+                "refresh_token": "7 days"
+            },
+            "logout_mechanism": "Token blacklisting with automatic TTL cleanup",
+            "features": [
+                "Password hashing (bcrypt)",
+                "Brute force protection with exponential backoff",
+                "Account lockout after failed attempts",
+                "Token versioning for multi-device logout",
+                "Token blacklist with MongoDB TTL index",
+                "Rate limiting per endpoint",
+                "IP-independent authentication"
+            ]
+        },
+        "documentation": "/docs",
+        "health_check": "/health",
+        "new_in_v2_1": [
+            "POST /auth/logout - Single device logout",
+            "POST /auth/logout-all - Multi-device logout",
+            "Token blacklist with automatic cleanup",
+            "Token versioning for session management",
+            "WebSocket real-time messaging",
+            "Mode-aware unified feed"
+        ]
     }
 
 # Health check

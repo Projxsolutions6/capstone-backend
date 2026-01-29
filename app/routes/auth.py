@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request,Header
 from datetime import datetime, timedelta
 from app.models import UserRegister, UserLogin, Token, RefreshTokenRequest, UserProfile
 from app.auth import (
@@ -74,12 +74,17 @@ async def register(
     result = await db.users.insert_one(user_doc)
     user_id = str(result.inserted_id)
     
+    # Get token version (0 for new users)
+    token_version = 0
+    
     # Create tokens
     access_token = create_access_token(
-        data={"sub": user_id, "email": user_data.email.lower()}
+        data={"sub": user_id, "email": user_data.email.lower()},
+        token_version=token_version
     )
     refresh_token = create_refresh_token(
-        data={"sub": user_id, "email": user_data.email.lower()}
+        data={"sub": user_id, "email": user_data.email.lower()},
+        token_version=token_version
     )
     
     logger.info(f"New user registered: {user_data.email}")
@@ -167,13 +172,18 @@ async def login(
         }
     )
     
+    # Get token version for logout-all functionality
+    token_version = user.get("token_version", 0)
+    
     # Create tokens
     user_id = str(user["_id"])
     access_token = create_access_token(
-        data={"sub": user_id, "email": user["email"]}
+        data={"sub": user_id, "email": user["email"]},
+        token_version=token_version
     )
     refresh_token = create_refresh_token(
-        data={"sub": user_id, "email": user["email"]}
+        data={"sub": user_id, "email": user["email"]},
+        token_version=token_version
     )
     
     logger.info(f"User logged in: {user['email']}")
@@ -204,12 +214,17 @@ async def refresh_token(
             detail="User not found"
         )
     
+    # Get token version for logout-all functionality
+    token_version = user.get("token_version", 0)
+    
     # Create new tokens
     access_token = create_access_token(
-        data={"sub": token_info.user_id, "email": token_info.email}
+        data={"sub": token_info.user_id, "email": token_info.email},
+        token_version=token_version
     )
     refresh_token = create_refresh_token(
-        data={"sub": token_info.user_id, "email": token_info.email}
+        data={"sub": token_info.user_id, "email": token_info.email},
+        token_version=token_version
     )
     
     return Token(
@@ -233,6 +248,126 @@ async def get_current_user_profile(
         active_mode=current_user.get("active_mode", "public"),
         created_at=current_user["created_at"]
     )
+
+@router.post("/logout")
+async def logout(
+    current_user = Depends(get_current_user),
+    authorization: str = Header(...),
+    db = Depends(get_database)
+):
+    """
+    Logout user and revoke tokens
+    
+    Security measures:
+    - Token blacklisting (prevents reuse of revoked tokens)
+    - Updates user's last_logout timestamp
+    - Invalidates both access and refresh tokens
+    
+    The client should:
+    1. Call this endpoint
+    2. Delete tokens from local storage
+    3. Redirect to login page
+    """
+    try:
+        # Extract token from Authorization header
+        token = authorization.replace("Bearer ", "")
+        
+        # Verify and decode token to get expiry
+        token_data = verify_token(token, token_type="access")
+        
+        # Calculate TTL for blacklist (time until token would naturally expire)
+        exp_timestamp = token_data.exp if hasattr(token_data, 'exp') else None
+        
+        if exp_timestamp:
+            current_time = datetime.utcnow().timestamp()
+            ttl_seconds = int(exp_timestamp - current_time)
+            
+            # Only blacklist if token hasn't already expired
+            if ttl_seconds > 0:
+                # Store revoked token in database with expiry
+                blacklist_doc = {
+                    "token": token,
+                    "user_id": str(current_user["_id"]),
+                    "revoked_at": datetime.utcnow(),
+                    "expires_at": datetime.utcfromtimestamp(exp_timestamp),
+                    "reason": "logout"
+                }
+                
+                await db.token_blacklist.insert_one(blacklist_doc)
+                
+                # Create TTL index on expires_at to auto-delete expired tokens
+                await db.token_blacklist.create_index(
+                    "expires_at",
+                    expireAfterSeconds=0
+                )
+        
+        # Update user's last logout timestamp
+        await db.users.update_one(
+            {"_id": current_user["_id"]},
+            {
+                "$set": {
+                    "last_logout": datetime.utcnow()
+                }
+            }
+        )
+        
+        logger.info(f"User logged out: {current_user['email']}")
+        
+        return {
+            "message": "Successfully logged out",
+            "timestamp": datetime.utcnow()
+        }
+    
+    except Exception as e:
+        logger.error(f"Logout error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Logout failed"
+        )
+
+@router.post("/logout-all")
+async def logout_all_devices(
+    current_user = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Logout from all devices
+    
+    This invalidates all tokens for the current user by:
+    1. Updating a token version number in the user document
+    2. All existing tokens become invalid because their version is outdated
+    
+    Use case: User suspects account compromise or wants to force logout everywhere
+    """
+    try:
+        # Increment token version to invalidate all existing tokens
+        current_version = current_user.get("token_version", 0)
+        new_version = current_version + 1
+        
+        await db.users.update_one(
+            {"_id": current_user["_id"]},
+            {
+                "$set": {
+                    "token_version": new_version,
+                    "last_logout_all": datetime.utcnow()
+                }
+            }
+        )
+        
+        logger.info(f"User logged out from all devices: {current_user['email']}")
+        
+        return {
+            "message": "Successfully logged out from all devices",
+            "devices_invalidated": "all",
+            "timestamp": datetime.utcnow()
+        }
+    
+    except Exception as e:
+        logger.error(f"Logout all devices error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Logout from all devices failed"
+        )
 
 @router.get("/health")
 async def health_check():
