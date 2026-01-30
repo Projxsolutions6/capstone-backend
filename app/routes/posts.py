@@ -301,13 +301,15 @@ async def like_post(
             }
         )
         action = "liked"
-        
+    try:
         # Record interaction for ML
         await ml_engine.record_interaction(
             user_id=user_id,
             post_id=post_id,
             interaction_type="like"
         )
+    except Exception as e:
+        logger.warning(f"Failed to record ML interaction for like: {e}")
     
     return {
         "message": f"Post {action}",
