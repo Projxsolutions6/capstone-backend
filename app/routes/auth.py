@@ -64,6 +64,9 @@ async def register(
         "profile_picture": None,
         "ai_assist_enabled": False,
         "active_mode": "public",
+        "followers_count": 0,  # NEW: Hybrid approach - cached count
+        "following_count": 0,  # NEW: Hybrid approach - cached count
+        "posts_count": 0,      # NEW: Hybrid approach - cached count
         "created_at": datetime.utcnow(),
         "updated_at": datetime.utcnow(),
         "failed_login_attempts": 0,
@@ -246,6 +249,9 @@ async def get_current_user_profile(
         profile_picture=current_user.get("profile_picture"),
         ai_assist_enabled=current_user.get("ai_assist_enabled", False),
         active_mode=current_user.get("active_mode", "public"),
+        followers_count=current_user.get("followers_count", 0),  # NEW: Hybrid approach
+        following_count=current_user.get("following_count", 0),  # NEW: Hybrid approach
+        posts_count=current_user.get("posts_count", 0),          # NEW: Hybrid approach
         created_at=current_user["created_at"]
     )
 

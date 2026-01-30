@@ -6,7 +6,6 @@ from app.auth import get_current_user
 from app.database import get_database
 from app.rate_limiting import check_anonymous_post_limit, check_general_rate_limit, get_client_ip
 from app.ml_engine import ml_engine
-from app.content_styler import content_styler
 from bson import ObjectId
 import hashlib
 import logging
@@ -14,205 +13,148 @@ import logging
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Posts & Feeds"])
 
-# Enhanced PostCreate model for AI generation
-from pydantic import BaseModel
-
-class EnhancedPostCreate(BaseModel):
-    content: str
-    media_urls: Optional[List[str]] = None
-    ai_generated: Optional[bool] = False
-    selected_style: Optional[str] = None
-    ai_image_url: Optional[str] = None
-
-@router.post("/posts/public", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
-async def create_public_post(
-    post_data: EnhancedPostCreate,
+@router.post("/posts", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
+async def create_post(
+    post_data: PostCreate,
     request: Request,
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
     """
-    Create a public post with optional AI-generated styling
-    
-    New Features:
-    - AI content analysis and image generation
-    - Style selection (motivational, poetic, celebration, etc.)
-    - Auto-generated styled images for text-only posts
+    Create a post (public or anonymous based on post_data.is_anonymous)
     
     Security:
     - User authentication required
     - Rate limiting
+    - Anonymous posts use hashed identifier
     """
+    user_id = str(current_user["_id"])
+    
     # Rate limiting
-    client_ip = await get_client_ip(request)
-    await check_general_rate_limit(request, str(current_user["_id"]))
-    
-    # Handle AI-generated content
-    media_urls = post_data.media_urls or []
-    
-    # If no media provided and AI generation enabled, create styled image
-    if not media_urls and post_data.ai_generated:
-        try:
-            # Analyze content if no style provided
-            if not post_data.selected_style:
-                analysis = await content_styler.analyze_content(post_data.content)
-                selected_style = analysis["suggested_style"]
-            else:
-                selected_style = post_data.selected_style
-            
-            # Generate styled image
-            styled_image_url = await content_styler.generate_styled_image(
-                text=post_data.content,
-                style=selected_style
-            )
-            
-            media_urls = [styled_image_url]
-            
-            logger.info(f"AI-generated image created with style: {selected_style}")
-            
-        except Exception as e:
-            logger.error(f"AI image generation failed: {e}")
-            # Continue without AI-generated image
-    
-    # Use provided AI image URL if available
-    elif post_data.ai_image_url:
-        media_urls = [post_data.ai_image_url]
+    if post_data.is_anonymous:
+        await check_anonymous_post_limit(request, user_id)
+    else:
+        await check_general_rate_limit(request, user_id)
     
     # Create post document
-    post_doc = {
-        "user_id": str(current_user["_id"]),
-        "username": current_user["username"],
-        "content": post_data.content,
-        "media_urls": media_urls,
-        "is_anonymous": False,
-        "ai_generated": post_data.ai_generated or False,
-        "selected_style": post_data.selected_style,
-        "likes": [],
-        "likes_count": 0,
-        "comments_count": 0,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
-    }
+    if post_data.is_anonymous:
+        # Generate hashed anonymous identifier
+        anon_identifier = hashlib.sha256(
+            f"{user_id}:anonymous_salt_key".encode()
+        ).hexdigest()[:16]
+        
+        post_doc = {
+            "anon_identifier": anon_identifier,
+            "content": post_data.content,
+            "media_urls": post_data.media_urls or [],
+            "is_anonymous": True,
+            "likes": [],
+            "likes_count": 0,
+            "comments_count": 0,
+            "created_at": datetime.utcnow(),
+            "updated_at": datetime.utcnow()
+        }
+    else:
+        post_doc = {
+            "user_id": user_id,
+            "username": current_user["username"],
+            "content": post_data.content,
+            "media_urls": post_data.media_urls or [],
+            "is_anonymous": False,
+            "likes": [],
+            "likes_count": 0,
+            "comments_count": 0,
+            "created_at": datetime.utcnow(),
+            "updated_at": datetime.utcnow()
+        }
     
     # Insert post
     result = await db.posts.insert_one(post_doc)
     post_id = str(result.inserted_id)
     
-    logger.info(f"Public post created by user {current_user['username']}")
+    logger.info(f"{'Anonymous' if post_data.is_anonymous else 'Public'} post created by user {current_user['username']}")
     
     return PostResponse(
         id=post_id,
-        user_id=str(current_user["_id"]),
-        username=current_user["username"],
+        user_id=None if post_data.is_anonymous else user_id,
+        username=None if post_data.is_anonymous else current_user["username"],
         content=post_data.content,
-        media_urls=media_urls,
-        is_anonymous=False,
+        media_urls=post_data.media_urls or [],
+        is_anonymous=post_data.is_anonymous,
         likes_count=0,
         comments_count=0,
         created_at=post_doc["created_at"]
     )
 
-@router.post("/posts/anonymous", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
-async def create_anonymous_post(
-    post_data: EnhancedPostCreate,
-    request: Request,
+# ==================== NEW: Delete Post ====================
+
+@router.delete("/posts/{post_id}")
+async def delete_post(
+    post_id: str,
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
     """
-    Create an anonymous post with optional AI-generated styling
-    
-    New Features:
-    - AI content analysis and image generation
-    - Style selection for anonymous posts
-    - Privacy-preserving styled content
+    Delete a post
     
     Security:
-    - User authentication required (but identity hidden)
-    - Aggressive rate limiting for abuse prevention
-    - Hashed internal identifier (no IP storage)
-    - Separate collection for anonymity
+    - Only post owner can delete
+    - Also deletes all comments and likes
+    - Cannot be undone
     """
-    # Aggressive rate limiting for anonymous posts
-    await check_anonymous_post_limit(request, str(current_user["_id"]))
+    if not ObjectId.is_valid(post_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid post ID"
+        )
     
-    # Generate hashed anonymous identifier (privacy-preserving)
-    anon_identifier = hashlib.sha256(
-        f"{str(current_user['_id'])}:anonymous_salt_key".encode()
-    ).hexdigest()[:16]
+    user_id = str(current_user["_id"])
     
-    # Handle AI-generated content
-    media_urls = post_data.media_urls or []
+    # Get post
+    post = await db.posts.find_one({"_id": ObjectId(post_id)})
     
-    # If no media provided and AI generation enabled, create styled image
-    if not media_urls and post_data.ai_generated:
-        try:
-            # Analyze content if no style provided
-            if not post_data.selected_style:
-                analysis = await content_styler.analyze_content(post_data.content)
-                selected_style = analysis["suggested_style"]
-            else:
-                selected_style = post_data.selected_style
-            
-            # Generate styled image
-            styled_image_url = await content_styler.generate_styled_image(
-                text=post_data.content,
-                style=selected_style
+    if not post:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Post not found"
+        )
+    
+    # Check ownership
+    # For anonymous posts, check anon_identifier
+    if post.get("is_anonymous"):
+        anon_identifier = hashlib.sha256(
+            f"{user_id}:anonymous_salt_key".encode()
+        ).hexdigest()[:16]
+        
+        if post.get("anon_identifier") != anon_identifier:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to delete this post"
             )
-            
-            media_urls = [styled_image_url]
-            
-            logger.info(f"AI-generated anonymous image created with style: {selected_style}")
-            
-        except Exception as e:
-            logger.error(f"AI image generation failed: {e}")
-            # Continue without AI-generated image
+    else:
+        # For public posts, check user_id
+        if post.get("user_id") != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to delete this post"
+            )
     
-    # Use provided AI image URL if available
-    elif post_data.ai_image_url:
-        media_urls = [post_data.ai_image_url]
+    # Delete post
+    await db.posts.delete_one({"_id": ObjectId(post_id)})
     
-    # Create anonymous post document
-    post_doc = {
-        "anon_identifier": anon_identifier,  # Internal only, not exposed via API
-        "content": post_data.content,
-        "media_urls": media_urls,
-        "is_anonymous": True,
-        "ai_generated": post_data.ai_generated or False,
-        "selected_style": post_data.selected_style,
-        "likes": [],
-        "likes_count": 0,
-        "comments_count": 0,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
+    # Delete all comments for this post
+    await db.comments.delete_many({"post_id": post_id})
+    
+    # Delete all comment likes for this post's comments
+    await db.comment_likes.delete_many({"post_id": post_id})
+    
+    logger.info(f"Post {post_id} deleted by user {current_user['username']}")
+    
+    return {
+        "message": "Post deleted successfully",
+        "post_id": post_id,
+        "timestamp": datetime.utcnow()
     }
-    
-    # Insert post
-    result = await db.posts.insert_one(post_doc)
-    post_id = str(result.inserted_id)
-    
-    logger.info(f"Anonymous post created (identifier: {anon_identifier[:8]}...)")
-    
-    return PostResponse(
-        id=post_id,
-        user_id=None,  # Hidden for anonymity
-        username=None,  # Hidden for anonymity
-        content=post_data.content,
-        media_urls=media_urls,
-        is_anonymous=True,
-        likes_count=0,
-        comments_count=0,
-        created_at=post_doc["created_at"]
-    )
-
-# ... (rest of the endpoints remain the same)
-# Include all other endpoints from your original posts.py file:
-# - get_public_feed
-# - get_anonymous_feed
-# - like_post
-# - create_comment
-# - get_comments
-# - get_unified_feed
 
 @router.get("/feed/public", response_model=List[PostResponse])
 async def get_public_feed(
@@ -293,7 +235,7 @@ async def like_post(
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """Like a post"""
+    """Like/unlike a post"""
     if not ObjectId.is_valid(post_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -302,6 +244,7 @@ async def like_post(
     
     user_id = str(current_user["_id"])
     
+    # Determine if anonymous based on request or user's active mode
     if like_data and like_data.anonymous is not None:
         is_anonymous = like_data.anonymous
     else:
@@ -316,6 +259,7 @@ async def like_post(
     
     likes = post.get("likes", [])
     if user_id in likes:
+        # Unlike
         await db.posts.update_one(
             {"_id": ObjectId(post_id)},
             {
@@ -325,6 +269,7 @@ async def like_post(
         )
         action = "unliked"
     else:
+        # Like
         await db.posts.update_one(
             {"_id": ObjectId(post_id)},
             {
@@ -334,6 +279,7 @@ async def like_post(
         )
         action = "liked"
         
+        # Record interaction for ML
         await ml_engine.record_interaction(
             user_id=user_id,
             post_id=post_id,
@@ -353,12 +299,42 @@ async def create_comment(
     current_user = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """Create a comment"""
+    """
+    Create a comment or reply
+    
+    Features:
+    - Can be top-level comment or reply to another comment
+    - Supports anonymous mode
+    - Updates post comment count
+    - Updates parent comment reply count (if reply)
+    """
     if not ObjectId.is_valid(post_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid post ID"
         )
+    
+    # Validate parent comment if this is a reply
+    if comment_data.parent_comment_id:
+        if not ObjectId.is_valid(comment_data.parent_comment_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid parent comment ID"
+            )
+        
+        parent_comment = await db.comments.find_one({"_id": ObjectId(comment_data.parent_comment_id)})
+        if not parent_comment:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Parent comment not found"
+            )
+        
+        # Ensure parent comment is from the same post
+        if parent_comment["post_id"] != post_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parent comment is not from this post"
+            )
     
     post = await db.posts.find_one({"_id": ObjectId(post_id)})
     if not post:
@@ -369,27 +345,42 @@ async def create_comment(
     
     user_id = str(current_user["_id"])
     
+    # Determine if anonymous
     if comment_data.anonymous is not None:
         is_anonymous = comment_data.anonymous
     else:
         is_anonymous = current_user.get("active_mode") == "anonymous"
     
+    # Create comment document
     comment_doc = {
         "post_id": post_id,
         "user_id": user_id,
         "username": current_user["username"],
         "content": comment_data.content,
         "is_anonymous": is_anonymous,
+        "parent_comment_id": comment_data.parent_comment_id,
+        "replies_count": 0,
+        "likes": [],
+        "likes_count": 0,
         "created_at": datetime.utcnow()
     }
     
     result = await db.comments.insert_one(comment_doc)
     
-    await db.posts.update_one(
-        {"_id": ObjectId(post_id)},
-        {"$inc": {"comments_count": 1}}
-    )
+    # Update post comment count (only for top-level comments)
+    if not comment_data.parent_comment_id:
+        await db.posts.update_one(
+            {"_id": ObjectId(post_id)},
+            {"$inc": {"comments_count": 1}}
+        )
+    else:
+        # Update parent comment reply count
+        await db.comments.update_one(
+            {"_id": ObjectId(comment_data.parent_comment_id)},
+            {"$inc": {"replies_count": 1}}
+        )
     
+    # Record interaction for ML
     await ml_engine.record_interaction(
         user_id=user_id,
         post_id=post_id,
@@ -403,23 +394,48 @@ async def create_comment(
         username=None if is_anonymous else current_user["username"],
         content=comment_data.content,
         is_anonymous=is_anonymous,
+        parent_comment_id=comment_data.parent_comment_id,
+        replies_count=0,
+        likes_count=0,
         created_at=comment_doc["created_at"]
     )
 
 @router.get("/posts/{post_id}/comments", response_model=List[CommentResponse])
 async def get_comments(
     post_id: str,
+    parent_id: Optional[str] = None,
     limit: int = 50,
     db = Depends(get_database)
 ):
-    """Get comments for a post"""
+    """
+    Get comments for a post
+    
+    Parameters:
+    - parent_id: If provided, only get replies to this comment
+    - If not provided, get top-level comments
+    """
     if not ObjectId.is_valid(post_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid post ID"
         )
     
-    cursor = db.comments.find({"post_id": post_id}).sort("created_at", -1).limit(limit)
+    # Build query
+    query = {"post_id": post_id}
+    
+    if parent_id:
+        # Get replies to specific comment
+        if not ObjectId.is_valid(parent_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid parent comment ID"
+            )
+        query["parent_comment_id"] = parent_id
+    else:
+        # Get top-level comments only
+        query["parent_comment_id"] = None
+    
+    cursor = db.comments.find(query).sort("created_at", -1).limit(limit)
     comments = await cursor.to_list(length=limit)
     
     return [
@@ -430,10 +446,79 @@ async def get_comments(
             username=None if comment.get("is_anonymous") else comment.get("username"),
             content=comment["content"],
             is_anonymous=comment.get("is_anonymous", False),
+            parent_comment_id=comment.get("parent_comment_id"),
+            replies_count=comment.get("replies_count", 0),
+            likes_count=comment.get("likes_count", 0),
             created_at=comment["created_at"]
         )
         for comment in comments
     ]
+
+# ==================== NEW: Like Comment ====================
+
+@router.post("/comments/{comment_id}/like")
+async def like_comment(
+    comment_id: str,
+    like_data: Optional[LikeAction] = None,
+    current_user = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Like/unlike a comment
+    
+    Features:
+    - Toggle like on comments
+    - Anonymous mode support
+    - Updates comment like count
+    """
+    if not ObjectId.is_valid(comment_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid comment ID"
+        )
+    
+    user_id = str(current_user["_id"])
+    
+    # Determine if anonymous
+    if like_data and like_data.anonymous is not None:
+        is_anonymous = like_data.anonymous
+    else:
+        is_anonymous = current_user.get("active_mode") == "anonymous"
+    
+    comment = await db.comments.find_one({"_id": ObjectId(comment_id)})
+    if not comment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Comment not found"
+        )
+    
+    likes = comment.get("likes", [])
+    if user_id in likes:
+        # Unlike
+        await db.comments.update_one(
+            {"_id": ObjectId(comment_id)},
+            {
+                "$pull": {"likes": user_id},
+                "$inc": {"likes_count": -1}
+            }
+        )
+        action = "unliked"
+    else:
+        # Like
+        await db.comments.update_one(
+            {"_id": ObjectId(comment_id)},
+            {
+                "$addToSet": {"likes": user_id},
+                "$inc": {"likes_count": 1}
+            }
+        )
+        action = "liked"
+    
+    return {
+        "message": f"Comment {action}",
+        "comment_id": comment_id,
+        "anonymous": is_anonymous
+    }
 
 @router.get("/feed/unified", response_model=List[PostResponse])
 async def get_unified_feed(
@@ -455,6 +540,7 @@ async def get_unified_feed(
         feed_type="mixed"
     )
     
+    # Boost anonymous posts if user is in anonymous mode
     if active_mode == "anonymous":
         for item in ranked_posts:
             if item["post"].get("is_anonymous"):
@@ -488,3 +574,71 @@ async def get_unified_feed(
         ))
     
     return response
+
+@router.get("/posts/{post_id}", response_model=PostResponse)
+async def get_post(
+    post_id: str,
+    db = Depends(get_database)
+):
+    """Get a single post by ID"""
+    if not ObjectId.is_valid(post_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid post ID"
+        )
+    
+    post = await db.posts.find_one({"_id": ObjectId(post_id)})
+    
+    if not post:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Post not found"
+        )
+    
+    return PostResponse(
+        id=str(post["_id"]),
+        user_id=None if post.get("is_anonymous") else post.get("user_id"),
+        username=None if post.get("is_anonymous") else post.get("username"),
+        content=post["content"],
+        media_urls=post.get("media_urls", []),
+        is_anonymous=post.get("is_anonymous", False),
+        likes_count=post.get("likes_count", 0),
+        comments_count=post.get("comments_count", 0),
+        created_at=post["created_at"]
+    )
+
+@router.get("/posts/user/{user_id}", response_model=List[PostResponse])
+async def get_user_posts(
+    user_id: str,
+    limit: int = 20,
+    offset: int = 0,
+    db = Depends(get_database)
+):
+    """Get all public posts from a specific user"""
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID"
+        )
+    
+    cursor = db.posts.find({
+        "user_id": user_id,
+        "is_anonymous": False
+    }).sort("created_at", -1).skip(offset).limit(limit)
+    
+    posts = await cursor.to_list(length=limit)
+    
+    return [
+        PostResponse(
+            id=str(post["_id"]),
+            user_id=post.get("user_id"),
+            username=post.get("username"),
+            content=post["content"],
+            media_urls=post.get("media_urls", []),
+            is_anonymous=False,
+            likes_count=post.get("likes_count", 0),
+            comments_count=post.get("comments_count", 0),
+            created_at=post["created_at"]
+        )
+        for post in posts
+    ]

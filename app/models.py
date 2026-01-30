@@ -44,6 +44,7 @@ class Token(BaseModel):
 class TokenData(BaseModel):
     user_id: str
     email: str
+    exp: Optional[float] = None  # For token expiry
 
 class RefreshTokenRequest(BaseModel):
     refresh_token: str
@@ -59,6 +60,9 @@ class UserProfile(BaseModel):
     profile_picture: Optional[str] = None
     ai_assist_enabled: bool = False
     active_mode: Literal["public", "anonymous"] = "public"
+    followers_count: int = 0  # NEW
+    following_count: int = 0  # NEW
+    posts_count: int = 0  # NEW
     created_at: datetime
     
     class Config:
@@ -80,10 +84,44 @@ class PublicUserProfile(BaseModel):
     full_name: str
     bio: Optional[str] = None
     profile_picture: Optional[str] = None
+    followers_count: int = 0  # NEW
+    following_count: int = 0  # NEW
+    posts_count: int = 0  # NEW
+    is_following: bool = False  # NEW: Whether current user follows this user
     created_at: datetime
     
     class Config:
         json_encoders = {ObjectId: str}
+
+# ==================== Follow Models ====================
+
+class FollowAction(BaseModel):
+    """Follow/unfollow action"""
+    target_user_id: str
+
+class FollowResponse(BaseModel):
+    """Follow action response"""
+    action: Literal["followed", "unfollowed"]
+    target_user_id: str
+    target_username: str
+    followers_count: int
+    following_count: int
+
+# ==================== Search Models ====================
+
+class SearchQuery(BaseModel):
+    """Search query parameters"""
+    query: str = Field(..., min_length=1, max_length=100)
+    type: Literal["users", "posts", "all"] = "all"
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+
+class SearchResult(BaseModel):
+    """Combined search results"""
+    users: List[PublicUserProfile] = []
+    posts: List['PostResponse'] = []
+    total_users: int = 0
+    total_posts: int = 0
 
 # ==================== Post Models ====================
 
@@ -109,6 +147,7 @@ class PostResponse(BaseModel):
 class CommentCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=1000)
     anonymous: Optional[bool] = False
+    parent_comment_id: Optional[str] = None  # NEW: For replies
 
 class LikeAction(BaseModel):
     """Optional body for like endpoint to support anonymous likes"""
@@ -121,6 +160,9 @@ class CommentResponse(BaseModel):
     username: Optional[str] = None  # None if anonymous
     content: str
     is_anonymous: bool = False
+    parent_comment_id: Optional[str] = None  # NEW: For replies
+    replies_count: int = 0  # NEW: Count of replies
+    likes_count: int = 0  # NEW: Comment likes
     created_at: datetime
     
     class Config:
@@ -201,3 +243,6 @@ class FeedScoreMetadata(BaseModel):
 class RecommendationRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
     feed_type: Literal["public", "anonymous", "mixed"] = "mixed"
+
+# Update forward references
+SearchResult.model_rebuild()
