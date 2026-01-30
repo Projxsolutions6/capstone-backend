@@ -58,6 +58,8 @@ async def create_post(
         post_doc = {
             "user_id": user_id,
             "username": current_user["username"],
+            "full_name": current_user["full_name"],  # NEW: Store for display
+            "profile_picture": current_user.get("profile_picture"),  # NEW: Store for avatar
             "content": post_data.content,
             "media_urls": post_data.media_urls or [],
             "is_anonymous": False,
@@ -72,12 +74,21 @@ async def create_post(
     result = await db.posts.insert_one(post_doc)
     post_id = str(result.inserted_id)
     
+    # Increment user's posts_count (HYBRID APPROACH)
+    if not post_data.is_anonymous:
+        await db.users.update_one(
+            {"_id": ObjectId(user_id)},
+            {"$inc": {"posts_count": 1}}
+        )
+    
     logger.info(f"{'Anonymous' if post_data.is_anonymous else 'Public'} post created by user {current_user['username']}")
     
     return PostResponse(
         id=post_id,
         user_id=None if post_data.is_anonymous else user_id,
         username=None if post_data.is_anonymous else current_user["username"],
+        full_name=None if post_data.is_anonymous else current_user["full_name"],
+        profile_picture=None if post_data.is_anonymous else current_user.get("profile_picture"),
         content=post_data.content,
         media_urls=post_data.media_urls or [],
         is_anonymous=post_data.is_anonymous,
@@ -100,6 +111,7 @@ async def delete_post(
     Security:
     - Only post owner can delete
     - Also deletes all comments and likes
+    - Decrements user's posts_count
     - Cannot be undone
     """
     if not ObjectId.is_valid(post_id):
@@ -148,6 +160,13 @@ async def delete_post(
     # Delete all comment likes for this post's comments
     await db.comment_likes.delete_many({"post_id": post_id})
     
+    # Decrement user's posts_count (HYBRID APPROACH)
+    if not post.get("is_anonymous"):
+        await db.users.update_one(
+            {"_id": ObjectId(user_id), "posts_count": {"$gt": 0}},
+            {"$inc": {"posts_count": -1}}
+        )
+    
     logger.info(f"Post {post_id} deleted by user {current_user['username']}")
     
     return {
@@ -182,6 +201,8 @@ async def get_public_feed(
             id=str(post["_id"]),
             user_id=post.get("user_id"),
             username=post.get("username"),
+            full_name=post.get("full_name"),  # NEW
+            profile_picture=post.get("profile_picture"),  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=False,
@@ -218,6 +239,8 @@ async def get_anonymous_feed(
             id=str(post["_id"]),
             user_id=None,
             username=None,
+            full_name=None,  # NEW
+            profile_picture=None,  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=True,
@@ -305,6 +328,7 @@ async def create_comment(
     Features:
     - Can be top-level comment or reply to another comment
     - Supports anonymous mode
+    - Includes user's profile picture and full name
     - Updates post comment count
     - Updates parent comment reply count (if reply)
     """
@@ -356,6 +380,8 @@ async def create_comment(
         "post_id": post_id,
         "user_id": user_id,
         "username": current_user["username"],
+        "full_name": current_user["full_name"],  # NEW: Store for display
+        "profile_picture": current_user.get("profile_picture"),  # NEW: Store for avatar
         "content": comment_data.content,
         "is_anonymous": is_anonymous,
         "parent_comment_id": comment_data.parent_comment_id,
@@ -392,6 +418,8 @@ async def create_comment(
         post_id=post_id,
         user_id=None if is_anonymous else user_id,
         username=None if is_anonymous else current_user["username"],
+        full_name=None if is_anonymous else current_user["full_name"],  # NEW
+        profile_picture=None if is_anonymous else current_user.get("profile_picture"),  # NEW
         content=comment_data.content,
         is_anonymous=is_anonymous,
         parent_comment_id=comment_data.parent_comment_id,
@@ -444,6 +472,8 @@ async def get_comments(
             post_id=comment["post_id"],
             user_id=None if comment.get("is_anonymous") else comment.get("user_id"),
             username=None if comment.get("is_anonymous") else comment.get("username"),
+            full_name=None if comment.get("is_anonymous") else comment.get("full_name"),  # NEW
+            profile_picture=None if comment.get("is_anonymous") else comment.get("profile_picture"),  # NEW
             content=comment["content"],
             is_anonymous=comment.get("is_anonymous", False),
             parent_comment_id=comment.get("parent_comment_id"),
@@ -557,14 +587,20 @@ async def get_unified_feed(
         if post.get("is_anonymous", False):
             user_id_field = None
             username_field = None
+            full_name_field = None
+            profile_picture_field = None
         else:
             user_id_field = post.get("user_id")
             username_field = post.get("username")
+            full_name_field = post.get("full_name")
+            profile_picture_field = post.get("profile_picture")
         
         response.append(PostResponse(
             id=str(post["_id"]),
             user_id=user_id_field,
             username=username_field,
+            full_name=full_name_field,  # NEW
+            profile_picture=profile_picture_field,  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=post.get("is_anonymous", False),
@@ -599,6 +635,8 @@ async def get_post(
         id=str(post["_id"]),
         user_id=None if post.get("is_anonymous") else post.get("user_id"),
         username=None if post.get("is_anonymous") else post.get("username"),
+        full_name=None if post.get("is_anonymous") else post.get("full_name"),  # NEW
+        profile_picture=None if post.get("is_anonymous") else post.get("profile_picture"),  # NEW
         content=post["content"],
         media_urls=post.get("media_urls", []),
         is_anonymous=post.get("is_anonymous", False),
@@ -633,6 +671,8 @@ async def get_user_posts(
             id=str(post["_id"]),
             user_id=post.get("user_id"),
             username=post.get("username"),
+            full_name=post.get("full_name"),  # NEW
+            profile_picture=post.get("profile_picture"),  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=False,

@@ -134,6 +134,8 @@ class PostResponse(BaseModel):
     id: str
     user_id: Optional[str] = None  # None for anonymous posts
     username: Optional[str] = None  # None for anonymous posts
+    full_name: Optional[str] = None  # NEW: For display
+    profile_picture: Optional[str] = None  # NEW: For avatar
     content: str
     media_urls: List[str]
     is_anonymous: bool
@@ -158,6 +160,8 @@ class CommentResponse(BaseModel):
     post_id: str
     user_id: Optional[str] = None  # None if anonymous
     username: Optional[str] = None  # None if anonymous
+    full_name: Optional[str] = None  # NEW: For display
+    profile_picture: Optional[str] = None  # NEW: For avatar
     content: str
     is_anonymous: bool = False
     parent_comment_id: Optional[str] = None  # NEW: For replies
