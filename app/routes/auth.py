@@ -179,11 +179,11 @@ async def login(
     user_id = str(user["_id"])
     access_token = create_access_token(
         data={"sub": user_id, "email": user["email"]},
-        token_version=token_version
+        #token_version=token_version
     )
     refresh_token = create_refresh_token(
         data={"sub": user_id, "email": user["email"]},
-        token_version=token_version
+        #token_version=token_version
     )
     
     logger.info(f"User logged in: {user['email']}")
@@ -220,11 +220,11 @@ async def refresh_token(
     # Create new tokens
     access_token = create_access_token(
         data={"sub": token_info.user_id, "email": token_info.email},
-        token_version=token_version
+        #token_version=token_version
     )
     refresh_token = create_refresh_token(
         data={"sub": token_info.user_id, "email": token_info.email},
-        token_version=token_version
+        #token_version=token_version
     )
     
     return Token(
