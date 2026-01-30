@@ -75,16 +75,16 @@ async def register(
     user_id = str(result.inserted_id)
     
     # Get token version (0 for new users)
-    token_version = 0
+    #token_version = 0
     
     # Create tokens
     access_token = create_access_token(
         data={"sub": user_id, "email": user_data.email.lower()},
-        token_version=token_version
+        #token_version=token_version
     )
     refresh_token = create_refresh_token(
         data={"sub": user_id, "email": user_data.email.lower()},
-        token_version=token_version
+        #token_version=token_version
     )
     
     logger.info(f"New user registered: {user_data.email}")
