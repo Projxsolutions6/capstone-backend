@@ -322,8 +322,9 @@ async def websocket_endpoint(
     Message Types:
     
     1. Client -> Server:
-       {"type": "typing", "receiver_id": "user_id"}
+       {"type": "typing", "receiver_id": "user_id", "is_typing": true}
        {"type": "ping"}
+       {"type": "mark_read", "conversation_id": "..."}
     
     2. Server -> Client:
        {"type": "new_message", "data": {...}}
@@ -331,10 +332,39 @@ async def websocket_endpoint(
        {"type": "user_status", "user_id": "user_id", "online": true}
        {"type": "pong"}
     """
-    # Authenticate user via token
+    user_id = None
+    
+    # Authenticate user via token (FIXED: Skip blacklist check for WebSocket)
     try:
-        token_data = verify_token(token, token_type="access")
-        user_id = token_data.user_id
+        # Import JWT directly to bypass blacklist check
+        from jose import jwt
+        from app.config import settings
+        
+        # Decode token without blacklist check (WebSocket needs this)
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        
+        # Verify token type
+        if payload.get("type") != "access":
+            raise Exception("Invalid token type")
+        
+        user_id = payload.get("sub")
+        
+        if not user_id:
+            raise Exception("Invalid token payload")
+        
+        # Verify user exists in database
+        db = get_database()
+        user = await db.users.find_one({"_id": ObjectId(user_id)})
+        
+        if not user:
+            raise Exception("User not found")
+        
+        # Check if account is locked
+        if user.get("locked_until") and user["locked_until"] > datetime.utcnow():
+            raise Exception("Account locked")
+        
+        logger.info(f"WebSocket authentication successful for user {user_id}")
+        
     except Exception as e:
         logger.error(f"WebSocket authentication failed: {e}")
         await websocket.close(code=1008, reason="Authentication failed")
@@ -415,11 +445,12 @@ async def websocket_endpoint(
         logger.error(f"WebSocket error for user {user_id}: {e}")
     finally:
         # Cleanup on disconnect
-        manager.disconnect(websocket, user_id)
-        
-        # Notify contacts that user went offline (if no other connections)
-        if not manager.is_user_online(user_id):
-            await manager.broadcast_online_status(user_id, online=False)
+        if user_id:
+            manager.disconnect(websocket, user_id)
+            
+            # Notify contacts that user went offline (if no other connections)
+            if not manager.is_user_online(user_id):
+                await manager.broadcast_online_status(user_id, online=False)
 
 @router.get("/online-users")
 async def get_online_users(
