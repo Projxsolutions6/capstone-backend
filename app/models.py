@@ -140,6 +140,7 @@ class PostResponse(BaseModel):
     media_urls: List[str]
     is_anonymous: bool
     likes_count: int = 0
+    likes: List[str]
     comments_count: int = 0
     created_at: datetime
     

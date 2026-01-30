@@ -606,6 +606,7 @@ async def get_unified_feed(
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=post.get("is_anonymous", False),
+            likes=post.get("likes", []),
             likes_count=post.get("likes_count", 0),
             comments_count=post.get("comments_count", 0),
             created_at=post["created_at"]
