@@ -60,6 +60,7 @@ async def create_post(
             "username": current_user["username"],
             "full_name": current_user["full_name"],  # NEW: Store for display
             "profile_picture": current_user.get("profile_picture"),  # NEW: Store for avatar
+            "is_verified": current_user.get("is_verified", False),  # NEW: Verified badge
             "content": post_data.content,
             "media_urls": post_data.media_urls or [],
             "is_anonymous": False,
@@ -89,6 +90,7 @@ async def create_post(
         username=None if post_data.is_anonymous else current_user["username"],
         full_name=None if post_data.is_anonymous else current_user["full_name"],
         profile_picture=None if post_data.is_anonymous else current_user.get("profile_picture"),
+        is_verified=None if post_data.is_anonymous else current_user.get("is_verified", False),  # NEW
         content=post_data.content,
         media_urls=post_data.media_urls or [],
         is_anonymous=post_data.is_anonymous,
@@ -203,6 +205,7 @@ async def get_public_feed(
             username=post.get("username"),
             full_name=post.get("full_name"),  # NEW
             profile_picture=post.get("profile_picture"),  # NEW
+            is_verified=post.get("is_verified", False),  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=False,
@@ -241,6 +244,7 @@ async def get_anonymous_feed(
             username=None,
             full_name=None,  # NEW
             profile_picture=None,  # NEW
+            is_verified=None,  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=True,
@@ -301,15 +305,13 @@ async def like_post(
             }
         )
         action = "liked"
-    try:
+        
         # Record interaction for ML
         await ml_engine.record_interaction(
             user_id=user_id,
             post_id=post_id,
             interaction_type="like"
         )
-    except Exception as e:
-        logger.warning(f"Failed to record ML interaction for like: {e}")
     
     return {
         "message": f"Post {action}",
@@ -384,6 +386,7 @@ async def create_comment(
         "username": current_user["username"],
         "full_name": current_user["full_name"],  # NEW: Store for display
         "profile_picture": current_user.get("profile_picture"),  # NEW: Store for avatar
+        "is_verified": current_user.get("is_verified", False),  # NEW: Verified badge
         "content": comment_data.content,
         "is_anonymous": is_anonymous,
         "parent_comment_id": comment_data.parent_comment_id,
@@ -422,6 +425,7 @@ async def create_comment(
         username=None if is_anonymous else current_user["username"],
         full_name=None if is_anonymous else current_user["full_name"],  # NEW
         profile_picture=None if is_anonymous else current_user.get("profile_picture"),  # NEW
+        is_verified=None if is_anonymous else current_user.get("is_verified", False),  # NEW
         content=comment_data.content,
         is_anonymous=is_anonymous,
         parent_comment_id=comment_data.parent_comment_id,
@@ -476,6 +480,7 @@ async def get_comments(
             username=None if comment.get("is_anonymous") else comment.get("username"),
             full_name=None if comment.get("is_anonymous") else comment.get("full_name"),  # NEW
             profile_picture=None if comment.get("is_anonymous") else comment.get("profile_picture"),  # NEW
+            is_verified=None if comment.get("is_anonymous") else comment.get("is_verified", False),  # NEW
             content=comment["content"],
             is_anonymous=comment.get("is_anonymous", False),
             parent_comment_id=comment.get("parent_comment_id"),
@@ -603,10 +608,10 @@ async def get_unified_feed(
             username=username_field,
             full_name=full_name_field,  # NEW
             profile_picture=profile_picture_field,  # NEW
+            is_verified=post.get("is_verified") if not post.get("is_anonymous", False) else None,  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=post.get("is_anonymous", False),
-            likes=post.get("likes", []),
             likes_count=post.get("likes_count", 0),
             comments_count=post.get("comments_count", 0),
             created_at=post["created_at"]
@@ -676,6 +681,7 @@ async def get_user_posts(
             username=post.get("username"),
             full_name=post.get("full_name"),  # NEW
             profile_picture=post.get("profile_picture"),  # NEW
+            is_verified=post.get("is_verified", False),  # NEW
             content=post["content"],
             media_urls=post.get("media_urls", []),
             is_anonymous=False,

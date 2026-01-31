@@ -99,6 +99,7 @@ async def get_user_profile(
         full_name=user["full_name"],
         bio=user.get("bio"),
         profile_picture=user.get("profile_picture"),
+        is_verified=user.get("is_verified", False),  # NEW
         followers_count=followers_count,
         following_count=following_count,
         posts_count=posts_count,
@@ -160,6 +161,7 @@ async def update_profile(
         full_name=updated_user["full_name"],
         bio=updated_user.get("bio"),
         profile_picture=updated_user.get("profile_picture"),
+        is_verified=updated_user.get("is_verified", False),  # NEW
         ai_assist_enabled=updated_user.get("ai_assist_enabled", False),
         active_mode=updated_user.get("active_mode", "public"),
         followers_count=updated_user.get("followers_count", 0),
@@ -405,6 +407,7 @@ async def get_followers(
             full_name=user["full_name"],
             bio=user.get("bio"),
             profile_picture=user.get("profile_picture"),
+            is_verified=user.get("is_verified", False),  # NEW
             followers_count=followers_count,
             following_count=following_count,
             posts_count=posts_count,
@@ -465,6 +468,7 @@ async def get_following(
             full_name=user["full_name"],
             bio=user.get("bio"),
             profile_picture=user.get("profile_picture"),
+            is_verified=user.get("is_verified", False),  # NEW
             followers_count=followers_count,
             following_count=following_count,
             posts_count=posts_count,
@@ -538,7 +542,8 @@ async def search(
                 full_name=user["full_name"],
                 bio=user.get("bio"),
                 profile_picture=user.get("profile_picture"),
-                followers_count=followers_count,
+            is_verified=user.get("is_verified", False),  # NEW
+            followers_count=followers_count,
                 following_count=following_count,
                 posts_count=posts_count,
                 is_following=is_following,

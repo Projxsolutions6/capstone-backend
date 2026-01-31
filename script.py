@@ -50,25 +50,27 @@ async def migrate():
     await db.follows.create_index([("follower_id", 1), ("following_id", 1)], unique=True)
     print("   ✅ Follows indexes created")
     
-    # 2. Add cached count fields to all users
+    # 2. Add cached count fields and is_verified to all users
     print("\n2️⃣ Adding cached count fields to users...")
     result = await db.users.update_many(
         {
             "$or": [
                 {"followers_count": {"$exists": False}},
                 {"following_count": {"$exists": False}},
-                {"posts_count": {"$exists": False}}
+                {"posts_count": {"$exists": False}},
+                {"is_verified": {"$exists": False}}
             ]
         },
         {
             "$set": {
                 "followers_count": 0,
                 "following_count": 0,
-                "posts_count": 0
+                "posts_count": 0,
+                "is_verified": False
             }
         }
     )
-    print(f"   ✅ Added count fields to {result.modified_count} users")
+    print(f"   ✅ Added count fields and is_verified to {result.modified_count} users")
     
     # 3. Calculate and populate actual counts for existing users
     print("\n3️⃣ Calculating actual counts for existing users...")
@@ -166,6 +168,7 @@ async def migrate():
     print("\n📝 Summary:")
     print("   ✅ follows collection created with indexes")
     print("   ✅ Cached counts added to all user documents")
+    print("   ✅ is_verified field added to all users (default: False)")
     print("   ✅ Actual counts calculated and populated")
     print("   ✅ Comments updated with reply and like support")
     print("   ✅ Search indexes created")

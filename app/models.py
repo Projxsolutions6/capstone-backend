@@ -58,6 +58,7 @@ class UserProfile(BaseModel):
     full_name: str
     bio: Optional[str] = None
     profile_picture: Optional[str] = None
+    is_verified: bool = False  # NEW: Verified badge
     ai_assist_enabled: bool = False
     active_mode: Literal["public", "anonymous"] = "public"
     followers_count: int = 0  # NEW
@@ -84,6 +85,7 @@ class PublicUserProfile(BaseModel):
     full_name: str
     bio: Optional[str] = None
     profile_picture: Optional[str] = None
+    is_verified: bool = False  # NEW: Verified badge
     followers_count: int = 0  # NEW
     following_count: int = 0  # NEW
     posts_count: int = 0  # NEW
@@ -136,11 +138,11 @@ class PostResponse(BaseModel):
     username: Optional[str] = None  # None for anonymous posts
     full_name: Optional[str] = None  # NEW: For display
     profile_picture: Optional[str] = None  # NEW: For avatar
+    is_verified: Optional[bool] = False  # NEW: Verified badge
     content: str
     media_urls: List[str]
     is_anonymous: bool
     likes_count: int = 0
-    likes: List[str]
     comments_count: int = 0
     created_at: datetime
     
@@ -163,6 +165,7 @@ class CommentResponse(BaseModel):
     username: Optional[str] = None  # None if anonymous
     full_name: Optional[str] = None  # NEW: For display
     profile_picture: Optional[str] = None  # NEW: For avatar
+    is_verified: Optional[bool] = False  # NEW: Verified badge
     content: str
     is_anonymous: bool = False
     parent_comment_id: Optional[str] = None  # NEW: For replies

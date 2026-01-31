@@ -62,6 +62,7 @@ async def register(
         "full_name": user_data.full_name,
         "bio": None,
         "profile_picture": None,
+        "is_verified": False,  # NEW: Verified badge (default false)
         "ai_assist_enabled": False,
         "active_mode": "public",
         "followers_count": 0,  # NEW: Hybrid approach - cached count
@@ -247,6 +248,7 @@ async def get_current_user_profile(
         full_name=current_user["full_name"],
         bio=current_user.get("bio"),
         profile_picture=current_user.get("profile_picture"),
+        is_verified=current_user.get("is_verified", False),  # NEW
         ai_assist_enabled=current_user.get("ai_assist_enabled", False),
         active_mode=current_user.get("active_mode", "public"),
         followers_count=current_user.get("followers_count", 0),  # NEW: Hybrid approach
