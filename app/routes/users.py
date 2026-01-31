@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, File, UploadFile
 from datetime import datetime
 from typing import List
 from app.models import (
@@ -11,6 +11,7 @@ from app.rate_limiting import check_general_rate_limit, get_client_ip
 from bson import ObjectId
 import logging
 import re
+from app.cloudinary_utils import uploader
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -477,6 +478,122 @@ async def get_following(
         ))
     
     return result
+
+
+
+# ==================== Image Upload Endpoints ====================
+
+@router.post("/upload-profile-picture")
+async def upload_profile_picture(
+    file: UploadFile = File(...),
+    current_user = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Upload profile picture to Cloudinary
+    
+    - Validates image (max 5MB, jpg/png/gif/webp)
+    - Automatically crops to 400x400 (face detection)
+    - Deletes old profile picture if exists
+    - Returns Cloudinary URL
+    """
+    user_id = str(current_user["_id"])
+    old_profile_picture = current_user.get("profile_picture")
+    
+    # Upload to Cloudinary
+    result = await uploader.upload_profile_picture(
+        file=file,
+        user_id=user_id,
+        old_image_url=old_profile_picture
+    )
+    
+    # Update user profile with new image URL
+    await db.users.update_one(
+        {"_id": current_user["_id"]},
+        {
+            "$set": {
+                "profile_picture": result["url"],
+                "updated_at": datetime.utcnow()
+            }
+        }
+    )
+    
+    logger.info(f"Profile picture updated for user {current_user['username']}")
+    
+    return {
+        "message": "Profile picture uploaded successfully",
+        "profile_picture": result["url"],
+        "public_id": result["public_id"]
+    }
+
+@router.post("/upload-post-image")
+async def upload_post_image(
+    file: UploadFile = File(...),
+    current_user = Depends(get_current_user)
+):
+    """
+    Upload image for post
+    
+    - Validates image (max 10MB, jpg/png/gif/webp)
+    - Optimizes for web (max width 1080px)
+    - Returns Cloudinary URL for use in post creation
+    """
+    user_id = str(current_user["_id"])
+    
+    # Upload to Cloudinary
+    result = await uploader.upload_post_image(
+        file=file,
+        user_id=user_id
+    )
+    
+    logger.info(f"Post image uploaded by user {current_user['username']}")
+    
+    return {
+        "message": "Image uploaded successfully",
+        "image_url": result["url"],
+        "public_id": result["public_id"]
+    }
+
+@router.delete("/delete-profile-picture")
+async def delete_profile_picture(
+    current_user = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Delete current profile picture
+    
+    - Removes from Cloudinary
+    - Sets profile_picture to null in database
+    """
+    user_id = str(current_user["_id"])
+    profile_picture = current_user.get("profile_picture")
+    
+    if not profile_picture:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No profile picture to delete"
+        )
+    
+    # Delete from Cloudinary
+    deleted = await uploader.delete_image_from_url(profile_picture)
+    
+    # Update database
+    await db.users.update_one(
+        {"_id": current_user["_id"]},
+        {
+            "$set": {
+                "profile_picture": None,
+                "updated_at": datetime.utcnow()
+            }
+        }
+    )
+    
+    logger.info(f"Profile picture deleted for user {current_user['username']}")
+    
+    return {
+        "message": "Profile picture deleted successfully",
+        "deleted_from_cloudinary": deleted
+    }
 
 # ==================== Search (uses cached counts) ====================
 
