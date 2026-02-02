@@ -4,7 +4,8 @@ from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 import logging
 import time
-
+import ssl
+import uvicorn
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
 from app.routes import auth, posts, messages, ai, ml, users
@@ -239,11 +240,31 @@ async def health_check():
         "timestamp": time.time()
     }
 
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(
-        "main:app",
+    import ssl
+    # Create SSL context for mTLS
+    ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    
+    # Load server certificate and key
+    ssl_context.load_cert_chain(
+        certfile="certs/backend-server.crt",
+        keyfile="certs/backend-server.key"
+    )
+    
+    # Load CA certificate to verify client (gateway)
+    ssl_context.load_verify_locations(cafile="certs/ca.crt")
+    
+    # Require client certificate
+    ssl_context.verify_mode = ssl.CERT_REQUIRED
+    
+    # Run with mTLS
+    uvicorn.run("main:app",
         host="0.0.0.0",
         port=8000,
-        reload=settings.ENVIRONMENT == "development"
-    )
+        ssl_keyfile="certs/backend-server.key",
+        ssl_certfile="certs/backend-server.crt",
+        ssl_ca_certs="certs/ca.crt",
+        ssl_cert_reqs=ssl.CERT_REQUIRED,  # Require client cert
+        reload=settings.ENVIRONMENT == "development")   
