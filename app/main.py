@@ -179,7 +179,7 @@ async def root():
             }
         },
         "websocket": {
-            "url": "wss://capstone-backend-xu74.onrender.com/messages/ws?token=<access_token>",
+            "url": "wss://api.veilapp.site/messages/ws?token=<access_token>",
             "authentication": "Query parameter with JWT access token",
             "features": [
                 "Real-time message delivery",
@@ -240,31 +240,12 @@ async def health_check():
         "timestamp": time.time()
     }
 
-
+# This is only used when running directly with `python app/main.py`
+# In production, uvicorn is started by systemd without SSL (Cloudflare handles TLS)
 if __name__ == "__main__":
-    import uvicorn
-    import ssl
-    # Create SSL context for mTLS
-    ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    
-    # Load server certificate and key
-    ssl_context.load_cert_chain(
-        certfile="certs/backend-server.crt",
-        keyfile="certs/backend-server.key"
-    )
-    
-    # Load CA certificate to verify client (gateway)
-    ssl_context.load_verify_locations(cafile="certs/ca.crt")
-    
-    # Require client certificate
-    ssl_context.verify_mode = ssl.CERT_REQUIRED
-    
-    # Run with mTLS
-    uvicorn.run("main:app",
+    uvicorn.run(
+        "app.main:app",
         host="0.0.0.0",
         port=8000,
-        ssl_keyfile="certs/backend-server.key",
-        ssl_certfile="certs/backend-server.crt",
-        ssl_ca_certs="certs/ca.crt",
-        ssl_cert_reqs=ssl.CERT_REQUIRED,  # Require client cert
-        reload=settings.ENVIRONMENT == "development")   
+        reload=settings.ENVIRONMENT == "development"
+    )
