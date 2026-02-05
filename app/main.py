@@ -32,6 +32,11 @@ async def lifespan(app: FastAPI):
     await close_mongo_connection()
     logger.info("Application shutdown complete")
 
+
+import os
+from app.mtls_middleware import MTLSMiddleware
+
+
 # Create FastAPI app
 app = FastAPI(
     title="AI-Augmented Social Media Platform",
@@ -39,6 +44,20 @@ app = FastAPI(
     version="2.1.0",
     lifespan=lifespan
 )
+
+
+# Add mTLS middleware for gateway port only (port 8001)
+# The middleware checks for ENABLE_MTLS environment variable
+enable_mtls = os.getenv("ENABLE_MTLS", "false").lower() == "true"
+if enable_mtls:
+    logger.info("🔒 mTLS middleware ENABLED - Client certificates required")
+    app.add_middleware(
+        MTLSMiddleware,
+        ca_cert_path="certs/ca.crt",
+        enabled=True
+    )
+else:
+    logger.info("🔓 mTLS middleware DISABLED - No client certificates required")
 
 # CORS Configuration (Security: Explicit origins only)
 app.add_middleware(

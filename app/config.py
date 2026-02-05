@@ -6,6 +6,10 @@ class Settings(BaseSettings):
     MONGODB_URL: str
     DATABASE_NAME: str = "social_platform"
     
+
+    ENABLE_MTLS: bool = False
+
+
     # JWT
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
