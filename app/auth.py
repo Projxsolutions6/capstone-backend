@@ -2,12 +2,13 @@ from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status,Header
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
 from app.models import TokenData
 from app.database import get_database
 from bson import ObjectId
+
 
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -98,14 +99,40 @@ async def get_current_user(
     return user
 
 async def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    db = Depends(get_database)
-):
-    """Get current user if authenticated, None otherwise"""
-    if not credentials:
+    authorization: Optional[str] = Header(None)
+) -> Optional[dict]:
+    """
+    Optional authentication - returns user if token provided, None otherwise
+    Used for endpoints that work both with and without authentication
+    """
+    if not authorization:
         return None
     
+    if not authorization.startswith("Bearer "):
+        return None
+    
+    token = authorization.split(" ")[1]
+    
     try:
-        return await get_current_user(credentials, db)
-    except HTTPException:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM]
+        )
+        
+        user_id = payload.get("sub")
+        if not user_id:
+            return None
+        
+        db = await get_database()
+        user = await db.users.find_one({"_id": ObjectId(user_id)})
+        
+        if not user:
+            return None
+        
+        return user
+    
+    except JWTError:
+        return None
+    except Exception:
         return None
