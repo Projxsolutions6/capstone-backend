@@ -49,7 +49,7 @@ app = FastAPI(
 )
 
 app.add_middleware(SecureLoggingMiddleware)  # Add first (logs everything)
-app.add_middleware(WAFMiddleware)            # Check for attacks
+#app.add_middleware(WAFMiddleware)            # Check for attacks
 app.add_middleware(RequestSizeLimiter)       # Limit request size
 
 
