@@ -5,6 +5,7 @@ from app.database import get_database
 from app.ai_assistance import ai_assistance
 from app.conversation_intelligence import conversation_intelligence
 from app.rate_limiting import check_ai_request_limit
+from app.ai_safety import AIPromptSanitizer
 import logging
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ async def get_ai_suggestions(
     - Aggressive rate limiting
     - Backend constraint enforcement
     - Privacy-preserving (uses signals, not raw messages)
+    - Prompt injection protection
     """
     # Check if AI assist is enabled for user
     if not current_user.get("ai_assist_enabled", False):
@@ -65,16 +67,32 @@ async def get_ai_suggestions(
     
     # Generate AI suggestions (constrained by backend logic)
     try:
+        # Note: AI assistance service should internally use AIPromptSanitizer
+        # when building prompts from user data
         suggestions = await ai_assistance.generate_suggestions(
             conversation_id=conversation_id,
             current_user_id=current_user_id,
             context_limit=request_data.context_limit
         )
         
+        # ═══════════════════════════════════════════════════════
+        # VALIDATE AI RESPONSES (SECURITY)
+        # ═══════════════════════════════════════════════════════
+        # Ensure AI didn't leak system prompts in suggestions
+        sanitized_suggestions = []
+        for suggestion in suggestions:
+            if isinstance(suggestion, dict) and "text" in suggestion:
+                suggestion["text"] = AIPromptSanitizer.validate_response(suggestion["text"])
+                sanitized_suggestions.append(suggestion)
+            elif isinstance(suggestion, str):
+                sanitized_suggestions.append(AIPromptSanitizer.validate_response(suggestion))
+            else:
+                sanitized_suggestions.append(suggestion)
+        
         logger.info(f"AI suggestions generated for user {current_user_id}, conversation {conversation_id}")
         
         return AISuggestionsResponse(
-            suggestions=suggestions,
+            suggestions=sanitized_suggestions,
             conversation_state=ConversationState(**state)
         )
     
@@ -123,6 +141,7 @@ async def get_ai_status(
             "Context-aware suggestions",
             "Conversation state analysis",
             "Tone matching",
-            "Caribbean dialect support"
+            "Caribbean dialect support",
+            "Prompt injection protection"
         ]
     }

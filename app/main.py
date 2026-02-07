@@ -9,6 +9,9 @@ import uvicorn
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
 from app.routes import auth, posts, messages, ai, ml, users
+from app.waf import WAFMiddleware
+from app.size_limiter import RequestSizeLimiter
+from app.secure_logging import SecureLoggingMiddleware
 
 # Configure logging
 logging.basicConfig(
@@ -44,6 +47,10 @@ app = FastAPI(
     version="2.1.0",
     lifespan=lifespan
 )
+
+app.add_middleware(SecureLoggingMiddleware)  # Add first (logs everything)
+app.add_middleware(WAFMiddleware)            # Check for attacks
+app.add_middleware(RequestSizeLimiter)       # Limit request size
 
 
 # Add mTLS middleware for gateway port only (port 8001)

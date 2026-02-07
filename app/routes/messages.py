@@ -10,6 +10,8 @@ from bson import ObjectId
 import hashlib
 import logging
 import json
+from app.websocket_rate_limiter import ws_rate_limiter
+
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/messages", tags=["Messaging"])
@@ -308,16 +310,22 @@ async def get_conversation_state(
     
     return ConversationState(**state)
 
+
 @router.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
     token: str = Query(..., description="JWT access token for authentication")
 ):
     """
-    WebSocket endpoint for real-time messaging
+    WebSocket endpoint for real-time messaging with security protections
     
-    Connection URL: ws://localhost:8000/messages/ws?token=<access_token>
-    Production URL: wss://your-domain.com/messages/ws?token=<access_token>
+    Connection URL: wss://api.veilapp.site/messages/ws?token=<access_token>
+    
+    Security Features:
+    - Connection limit: 5 concurrent connections per user
+    - Message rate limit: 60 messages/minute (burst: 70)
+    - JWT authentication required
+    - Account lock check
     
     Message Types:
     
@@ -327,18 +335,24 @@ async def websocket_endpoint(
        {"type": "mark_read", "conversation_id": "..."}
     
     2. Server -> Client:
+       {"type": "connected", "user_id": "...", "message": "..."}
        {"type": "new_message", "data": {...}}
        {"type": "typing_indicator", "sender_id": "user_id", "is_typing": true}
        {"type": "user_status", "user_id": "user_id", "online": true}
        {"type": "pong"}
+       {"type": "error", "message": "Rate limit exceeded"}
+       {"type": "read_confirmed", "conversation_id": "..."}
     """
     user_id = None
     
-    # Authenticate user via token (FIXED: Skip blacklist check for WebSocket)
+    # ═══════════════════════════════════════════════════════
+    # AUTHENTICATION (SECURITY)
+    # ═══════════════════════════════════════════════════════
     try:
-        # Import JWT directly to bypass blacklist check
         from jose import jwt
         from app.config import settings
+        from bson import ObjectId
+        from datetime import datetime
         
         # Decode token without blacklist check (WebSocket needs this)
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
@@ -370,7 +384,23 @@ async def websocket_endpoint(
         await websocket.close(code=1008, reason="Authentication failed")
         return
     
-    # Connect user
+    # ═══════════════════════════════════════════════════════
+    # CHECK CONNECTION LIMIT (SECURITY)
+    # ═══════════════════════════════════════════════════════
+    if not ws_rate_limiter.check_connection_limit(user_id):
+        await websocket.close(code=1008, reason="Too many connections")
+        logger.warning(f"User {user_id} rejected: connection limit exceeded")
+        return
+    
+    # Accept connection
+    await websocket.accept()
+    
+    # ═══════════════════════════════════════════════════════
+    # REGISTER CONNECTION (SECURITY)
+    # ═══════════════════════════════════════════════════════
+    ws_rate_limiter.register_connection(user_id)
+    
+    # Connect to manager
     await manager.connect(websocket, user_id)
     
     try:
@@ -386,6 +416,17 @@ async def websocket_endpoint(
         while True:
             # Receive message from client
             data = await websocket.receive_text()
+            
+            # ═══════════════════════════════════════════════════════
+            # CHECK MESSAGE RATE LIMIT (SECURITY)
+            # ═══════════════════════════════════════════════════════
+            if not ws_rate_limiter.check_message_rate(user_id):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "Rate limit exceeded. Please slow down.",
+                    "timestamp": datetime.utcnow().isoformat()
+                })
+                continue  # Skip processing this message
             
             try:
                 message = json.loads(data)
@@ -444,8 +485,14 @@ async def websocket_endpoint(
     except Exception as e:
         logger.error(f"WebSocket error for user {user_id}: {e}")
     finally:
-        # Cleanup on disconnect
+        # ═══════════════════════════════════════════════════════
+        # CLEANUP ON DISCONNECT (SECURITY)
+        # ═══════════════════════════════════════════════════════
         if user_id:
+            # Unregister from rate limiter
+            ws_rate_limiter.unregister_connection(user_id)
+            
+            # Disconnect from manager
             manager.disconnect(websocket, user_id)
             
             # Notify contacts that user went offline (if no other connections)
