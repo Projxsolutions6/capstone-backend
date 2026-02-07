@@ -4,6 +4,7 @@ import re
 import logging
 from fastapi import Request, HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 
 logger = logging.getLogger(__name__)
 
@@ -61,28 +62,34 @@ class WAFMiddleware(BaseHTTPMiddleware):
             logger.warning(f"WAF blocked malicious query: {query_string}")
             raise HTTPException(403, "Malicious request detected")
         
-        # Check request body (if applicable)
+        # ═══════════════════════════════════════════════════════
+        # FIXED: Proper body handling for POST/PUT/PATCH
+        # ═══════════════════════════════════════════════════════
         if request.method in ["POST", "PUT", "PATCH"]:
-            try:
-                body = await request.body()
+            # Store original receive function
+            receive_ = await request._receive()
+            
+            # Check if body exists
+            if receive_["type"] == "http.request":
+                body = receive_.get("body", b"")
                 
-                # Only check if body exists and is not empty
+                # Only check if body is not empty
                 if body:
-                    body_str = body.decode('utf-8', errors='ignore')
-                    
-                    if self._contains_malicious_pattern(body_str):
-                        logger.warning(f"WAF blocked malicious body")
-                        raise HTTPException(403, "Malicious request detected")
+                    try:
+                        body_str = body.decode('utf-8', errors='ignore')
+                        
+                        if self._contains_malicious_pattern(body_str):
+                            logger.warning(f"WAF blocked malicious body")
+                            raise HTTPException(403, "Malicious request detected")
+                    except Exception as e:
+                        logger.error(f"WAF body check error: {e}")
                 
-                # Important: recreate request with body
+                # Create new receive that returns the same body
                 async def receive():
-                    return {"type": "http.request", "body": body}
+                    return receive_
                 
+                # Replace request's receive with our version
                 request._receive = receive
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(f"WAF body check failed: {e}")
         
         response = await call_next(request)
         return response
