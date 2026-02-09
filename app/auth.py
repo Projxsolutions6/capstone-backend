@@ -8,6 +8,7 @@ from app.config import settings
 from app.models import TokenData
 from app.database import get_database
 from bson import ObjectId
+import uuid
 
 
 # Password hashing
@@ -27,22 +28,49 @@ def get_password_hash(password: str) -> str:
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """Create JWT access token"""
     to_encode = data.copy()
+    # Add timestamp (iat = issued at)
+    now = datetime.utcnow()
+    to_encode["iat"] = now
     to_encode["privacy_mode"] = "identified"  # Add privacy mode claim
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+
+    to_encode["jti"] = str(uuid.uuid4())
     
-    to_encode.update({"exp": expire, "type": "access"})
+    if expires_delta:
+        expire = now + expires_delta
+    else:
+        expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    
+    
+    to_encode["exp"] = expire
+    to_encode["type"] = "access"
+
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
-def create_refresh_token(data: dict) -> str:
-    """Create JWT refresh token"""
+def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    """Create JWT refresh token with all required claims"""
     to_encode = data.copy()
-    to_encode["privacy_mode"] = "identified"  # Add privacy mode claim
-    expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "type": "refresh"})
+    
+    # Add timestamp (iat = issued at)
+    now = datetime.utcnow()
+    to_encode["iat"] = now
+    
+    # Add privacy mode
+    to_encode["privacy_mode"] = "identified"
+    
+    # Add unique token ID
+    to_encode["jti"] = str(uuid.uuid4())
+    
+    # Add expiry
+    if expires_delta:
+        expire = now + expires_delta
+    else:
+        expire = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    
+    to_encode["exp"] = expire
+    to_encode["type"] = "refresh"
+    
+    # Encode token
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
