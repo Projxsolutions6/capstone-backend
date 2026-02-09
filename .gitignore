@@ -42,3 +42,4 @@ cloudflared.deb
 # certs/*.pem
 .env
 certs/
+.env
