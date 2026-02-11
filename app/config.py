@@ -1,5 +1,14 @@
 from pydantic_settings import BaseSettings
 from typing import List
+import os
+import sys
+
+try:
+    sys.path.insert(0, '/etc/secrets')
+    from jwt_secret import JWT_SECRET as HARDCODED_SECRET
+except ImportError:
+    HARDCODED_SECRET = None
+
 
 class Settings(BaseSettings):
     # MongoDB
@@ -37,7 +46,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 60
     ANON_POST_LIMIT_PER_HOUR: int = 10
     AI_REQUEST_LIMIT_PER_HOUR: int = 20
-    
+    JWT_SECRET: str = HARDCODED_SECRET or "fallback-secret"    
+
+
     @property
     def cors_origins(self) -> List[str]:
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")]
