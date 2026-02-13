@@ -17,7 +17,9 @@ class Settings(BaseSettings):
     
 
     ENABLE_MTLS: bool = False
-
+    # mTLS Configuration
+    CA_CERT_PATH: str = "/home/ubuntu/backend/capstone-backend/certs/ca-cert.pem"
+    MTLS_ENABLED: bool = False
 
     # JWT
     SECRET_KEY: str

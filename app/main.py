@@ -58,22 +58,29 @@ app = FastAPI(
 )
 
 app.add_middleware(SecureLoggingMiddleware)  # Add first (logs everything)
-#app.add_middleware(WAFMiddleware)            # Check for attacks
+app.add_middleware(WAFMiddleware)            # Check for attacks
 app.add_middleware(RequestSizeLimiter)       # Limit request size
 
 
-# Add mTLS middleware for gateway port only (port 8001)
-# The middleware checks for ENABLE_MTLS environment variable
-#enable_mtls = os.getenv("ENABLE_MTLS", "false").lower() == "true"
-#if enable_mtls:
-#    logger.info("🔒 mTLS middleware ENABLED - Client certificates required")
-#    app.add_middleware(
-#        MTLSMiddleware,
-#        ca_cert_path="certs/ca.crt",
-#        enabled=True
-#    )
-#else:
-#    logger.info("🔓 mTLS middleware DISABLED - No client certificates required")
+# ✅ Add mTLS middleware for GATEWAY MODE ONLY (port 8001)
+# Backend (port 8000) doesn't need mTLS - only gateway does
+if GATEWAY_MODE:
+    enable_mtls = os.getenv("MTLS_ENABLED", "false").lower() == "true"
+    ca_cert_path = os.getenv("CA_CERT_PATH", "/home/ubuntu/backend/capstone-backend/certs/ca-cert.pem")
+    
+    if enable_mtls:
+        logger.info(f"🔒 mTLS middleware ENABLED - Client certificates required")
+        logger.info(f"🔒 Using CA certificate: {ca_cert_path}")
+        app.add_middleware(
+            MTLSMiddleware,
+            ca_cert_path=ca_cert_path,
+            enabled=True
+        )
+    else:
+        logger.info("🔓 mTLS middleware DISABLED - No client certificates required")
+else:
+    logger.info("📡 BACKEND MODE - mTLS not applicable (only for gateway)")
+
 
 # CORS Configuration (Security: Explicit origins only)
 app.add_middleware(
@@ -243,7 +250,8 @@ async def root():
                 "Token versioning for multi-device logout",
                 "Token blacklist with MongoDB TTL index",
                 "Rate limiting per endpoint",
-                "IP-independent authentication"
+                "IP-independent authentication",
+                "mTLS client certificate validation (gateway mode)"
             ]
         },
         "documentation": "/docs",
@@ -254,7 +262,8 @@ async def root():
             "Token blacklist with automatic cleanup",
             "Token versioning for session management",
             "WebSocket real-time messaging",
-            "Mode-aware unified feed"
+            "Mode-aware unified feed",
+            "mTLS security for gateway"
         ]
     }
 
@@ -279,6 +288,7 @@ if GATEWAY_MODE:
             "environment": settings.ENVIRONMENT,
             "mode": "gateway",
             "api_prefix": "/api",
+            "mtls_enabled": os.getenv("MTLS_ENABLED", "false").lower() == "true",
             "timestamp": time.time()
         }
 else:
