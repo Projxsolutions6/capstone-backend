@@ -63,7 +63,7 @@ app.add_middleware(RequestSizeLimiter)       # Limit request size
 
 
 # ✅ Add mTLS middleware for GATEWAY MODE ONLY (port 8001)
-# Backend (port 8000) doesn't need mTLS - only gateway does
+# Backend (port 8000) NEVER uses mTLS
 if GATEWAY_MODE:
     enable_mtls = os.getenv("MTLS_ENABLED", "false").lower() == "true"
     ca_cert_path = os.getenv("CA_CERT_PATH", "/home/ubuntu/backend/capstone-backend/certs/ca-cert.pem")
@@ -79,7 +79,8 @@ if GATEWAY_MODE:
     else:
         logger.info("🔓 mTLS middleware DISABLED - No client certificates required")
 else:
-    logger.info("📡 BACKEND MODE - mTLS not applicable (only for gateway)")
+    logger.info("📡 BACKEND MODE - mTLS NOT enabled (public API, no certificates needed)")
+    # DO NOT add mTLS middleware for backend
 
 
 # CORS Configuration (Security: Explicit origins only)
