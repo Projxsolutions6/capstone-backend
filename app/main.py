@@ -13,7 +13,6 @@ from app.routes import auth, posts, messages, ai, ml, users
 from app.waf import WAFMiddleware
 from app.size_limiter import RequestSizeLimiter
 from app.secure_logging import SecureLoggingMiddleware
-from app.mtls_middleware import MTLSMiddleware
 
 # Configure logging
 logging.basicConfig(
@@ -63,12 +62,15 @@ app.add_middleware(RequestSizeLimiter)       # Limit request size
 
 
 # ✅ Add mTLS middleware for GATEWAY MODE ONLY (port 8001)
-# Backend (port 8000) NEVER uses mTLS
+# Backend (port 8000) NEVER uses mTLS - import only when needed
 if GATEWAY_MODE:
     enable_mtls = os.getenv("MTLS_ENABLED", "false").lower() == "true"
     ca_cert_path = os.getenv("CA_CERT_PATH", "/home/ubuntu/backend/capstone-backend/certs/ca-cert.pem")
     
     if enable_mtls:
+        # Import mTLS middleware only for gateway mode
+        from app.mtls_middleware import MTLSMiddleware
+        
         logger.info(f"🔒 mTLS middleware ENABLED - Client certificates required")
         logger.info(f"🔒 Using CA certificate: {ca_cert_path}")
         app.add_middleware(
@@ -80,7 +82,6 @@ if GATEWAY_MODE:
         logger.info("🔓 mTLS middleware DISABLED - No client certificates required")
 else:
     logger.info("📡 BACKEND MODE - mTLS NOT enabled (public API, no certificates needed)")
-    # DO NOT add mTLS middleware for backend
 
 
 # CORS Configuration (Security: Explicit origins only)
