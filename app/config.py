@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     
+    GATEWAY_MODE: bool = False  # ← Add this line
     # Cloudinary
     CLOUDINARY_CLOUD_NAME: str
     CLOUDINARY_API_KEY: str
@@ -47,7 +48,7 @@ class Settings(BaseSettings):
     ANON_POST_LIMIT_PER_HOUR: int = 10
     AI_REQUEST_LIMIT_PER_HOUR: int = 20
     JWT_SECRET: str = HARDCODED_SECRET or "fallback-secret"    
-
+    
 
     @property
     def cors_origins(self) -> List[str]:

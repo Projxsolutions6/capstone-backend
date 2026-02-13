@@ -6,12 +6,14 @@ import logging
 import time
 import ssl
 import uvicorn
+import os
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
 from app.routes import auth, posts, messages, ai, ml, users
 from app.waf import WAFMiddleware
 from app.size_limiter import RequestSizeLimiter
 from app.secure_logging import SecureLoggingMiddleware
+from app.mtls_middleware import MTLSMiddleware
 
 # Configure logging
 logging.basicConfig(
@@ -20,6 +22,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# ✅ Detect if running as gateway (port 8001)
+# This allows same codebase to work for both ports
+GATEWAY_MODE = os.getenv("GATEWAY_MODE", "false").lower() == "true"
+API_PREFIX = "/api" if GATEWAY_MODE else ""
+
+if GATEWAY_MODE:
+    logger.info("🔀 GATEWAY MODE: Routes mounted at /api/*")
+else:
+    logger.info("📡 BACKEND MODE: Routes mounted at /*")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
@@ -27,17 +40,13 @@ async def lifespan(app: FastAPI):
     logger.info("Starting application...")
     await connect_to_mongo()
     logger.info("Application started successfully")
-    
+
     yield
-    
+
     # Shutdown
     logger.info("Shutting down application...")
     await close_mongo_connection()
     logger.info("Application shutdown complete")
-
-
-import os
-from app.mtls_middleware import MTLSMiddleware
 
 
 # Create FastAPI app
@@ -81,20 +90,20 @@ app.add_middleware(
 async def log_requests(request: Request, call_next):
     """Log all requests with timing"""
     start_time = time.time()
-    
+
     # Log request
     logger.info(f"Request: {request.method} {request.url.path}")
-    
+
     # Process request
     response = await call_next(request)
-    
+
     # Log response time
     process_time = time.time() - start_time
     logger.info(f"Completed in {process_time:.3f}s - Status: {response.status_code}")
-    
+
     # Add timing header
     response.headers["X-Process-Time"] = str(process_time)
-    
+
     return response
 
 # Global exception handler
@@ -102,7 +111,7 @@ async def log_requests(request: Request, call_next):
 async def global_exception_handler(request: Request, exc: Exception):
     """Handle unexpected errors gracefully"""
     logger.error(f"Unhandled exception: {exc}", exc_info=True)
-    
+
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -111,13 +120,15 @@ async def global_exception_handler(request: Request, exc: Exception):
         }
     )
 
-# Include routers
-app.include_router(auth.router)
-app.include_router(users.router)
-app.include_router(posts.router)
-app.include_router(messages.router)
-app.include_router(ai.router)
-app.include_router(ml.router)
+# ✅ Include routers with conditional prefix
+# Port 8000 (backend): Routes at /*
+# Port 8001 (gateway): Routes at /api/*
+app.include_router(auth.router, prefix=API_PREFIX)
+app.include_router(users.router, prefix=API_PREFIX)
+app.include_router(posts.router, prefix=API_PREFIX)
+app.include_router(messages.router, prefix=API_PREFIX)
+app.include_router(ai.router, prefix=API_PREFIX)
+app.include_router(ml.router, prefix=API_PREFIX)
 
 # Root endpoint
 @app.get("/")
@@ -127,6 +138,8 @@ async def root():
         "name": "AI-Augmented Social Media Platform API",
         "version": "2.1.0",
         "status": "operational",
+        "mode": "gateway" if GATEWAY_MODE else "backend",
+        "api_prefix": API_PREFIX or "/",
         "features": [
             "Dual-feed system (public + anonymous)",
             "Mode-aware unified feed with ML ranking",
@@ -142,70 +155,70 @@ async def root():
         ],
         "endpoints": {
             "auth": {
-                "base": "/auth",
+                "base": f"{API_PREFIX}/auth",
                 "available": [
-                    "POST /auth/register - Register new user",
-                    "POST /auth/login - Login user",
-                    "POST /auth/logout - Logout current device (NEW)",
-                    "POST /auth/logout-all - Logout all devices (NEW)",
-                    "POST /auth/refresh - Refresh access token",
-                    "GET /auth/me - Get current user profile"
+                    f"POST {API_PREFIX}/auth/register - Register new user",
+                    f"POST {API_PREFIX}/auth/login - Login user",
+                    f"POST {API_PREFIX}/auth/logout - Logout current device",
+                    f"POST {API_PREFIX}/auth/logout-all - Logout all devices",
+                    f"POST {API_PREFIX}/auth/refresh - Refresh access token",
+                    f"GET {API_PREFIX}/auth/me - Get current user profile"
                 ]
             },
             "users": {
-                "base": "/users",
+                "base": f"{API_PREFIX}/users",
                 "available": [
-                    "POST /users/set-mode - Switch between public/anonymous mode",
-                    "GET /users/mode - Get current active mode",
-                    "GET /users/profile/{user_id} - View public profile",
-                    "PUT /users/profile - Update own profile"
+                    f"POST {API_PREFIX}/users/set-mode - Switch between public/anonymous mode",
+                    f"GET {API_PREFIX}/users/mode - Get current active mode",
+                    f"GET {API_PREFIX}/users/profile/{{user_id}} - View public profile",
+                    f"PUT {API_PREFIX}/users/profile - Update own profile"
                 ]
             },
             "posts": {
-                "base": "/posts",
+                "base": f"{API_PREFIX}/posts",
                 "available": [
-                    "POST /posts - Create new post",
-                    "GET /posts/{post_id} - Get post by ID",
-                    "POST /posts/{post_id}/like - Like/unlike post",
-                    "POST /posts/{post_id}/comments - Add comment",
-                    "GET /posts/user/{user_id} - Get user's posts"
+                    f"POST {API_PREFIX}/posts - Create new post",
+                    f"GET {API_PREFIX}/posts/{{post_id}} - Get post by ID",
+                    f"POST {API_PREFIX}/posts/{{post_id}}/like - Like/unlike post",
+                    f"POST {API_PREFIX}/posts/{{post_id}}/comments - Add comment",
+                    f"GET {API_PREFIX}/posts/user/{{user_id}} - Get user's posts"
                 ]
             },
             "feeds": {
-                "base": "/feed",
+                "base": f"{API_PREFIX}/feed",
                 "available": [
-                    "GET /feed/public - Public feed",
-                    "GET /feed/anonymous - Anonymous feed",
-                    "GET /feed/unified - Mode-aware unified feed"
+                    f"GET {API_PREFIX}/feed/public - Public feed",
+                    f"GET {API_PREFIX}/feed/anonymous - Anonymous feed",
+                    f"GET {API_PREFIX}/feed/unified - Mode-aware unified feed"
                 ]
             },
             "messages": {
-                "base": "/messages",
+                "base": f"{API_PREFIX}/messages",
                 "available": [
-                    "POST /messages/send - Send message",
-                    "GET /messages/thread/{user_id} - Get message thread",
-                    "GET /messages/conversations - List all conversations",
-                    "WS /messages/ws - WebSocket connection for real-time messaging",
-                    "GET /messages/online-users - Get currently online users"
+                    f"POST {API_PREFIX}/messages/send - Send message",
+                    f"GET {API_PREFIX}/messages/thread/{{user_id}} - Get message thread",
+                    f"GET {API_PREFIX}/messages/conversations - List all conversations",
+                    f"WS {API_PREFIX}/messages/ws - WebSocket connection for real-time messaging",
+                    f"GET {API_PREFIX}/messages/online-users - Get currently online users"
                 ]
             },
             "ai_assistance": {
-                "base": "/ai",
+                "base": f"{API_PREFIX}/ai",
                 "available": [
-                    "POST /ai/assist - Get AI chat assistance",
-                    "POST /ai/analyze-sentiment - Analyze message sentiment"
+                    f"POST {API_PREFIX}/ai/assist - Get AI chat assistance",
+                    f"POST {API_PREFIX}/ai/analyze-sentiment - Analyze message sentiment"
                 ]
             },
             "ml_recommendations": {
-                "base": "/ml",
+                "base": f"{API_PREFIX}/ml",
                 "available": [
-                    "GET /ml/recommendations - Get personalized post recommendations",
-                    "POST /ml/track-interaction - Track user interaction for learning"
+                    f"GET {API_PREFIX}/ml/recommendations - Get personalized post recommendations",
+                    f"POST {API_PREFIX}/ml/track-interaction - Track user interaction for learning"
                 ]
             }
         },
         "websocket": {
-            "url": "wss://api.veilapp.site/messages/ws?token=<access_token>",
+            "url": f"wss://api.veilapp.site{API_PREFIX}/messages/ws?token=<access_token>",
             "authentication": "Query parameter with JWT access token",
             "features": [
                 "Real-time message delivery",
@@ -245,26 +258,51 @@ async def root():
         ]
     }
 
-# Health check
-@app.get("/health")
-async def health_check():
-    """Detailed health check"""
-    from app.database import db
-    
-    # Check database connection
-    try:
-        await db.client.admin.command('ping')
-        db_status = "healthy"
-    except Exception as e:
-        logger.error(f"Database health check failed: {e}")
-        db_status = "unhealthy"
-    
-    return {
-        "status": "healthy" if db_status == "healthy" else "degraded",
-        "database": db_status,
-        "environment": settings.ENVIRONMENT,
-        "timestamp": time.time()
-    }
+# Health check - conditional route based on mode
+if GATEWAY_MODE:
+    @app.get("/api/health")
+    async def health_check():
+        """Detailed health check"""
+        from app.database import db
+
+        # Check database connection
+        try:
+            await db.client.admin.command('ping')
+            db_status = "healthy"
+        except Exception as e:
+            logger.error(f"Database health check failed: {e}")
+            db_status = "unhealthy"
+
+        return {
+            "status": "healthy" if db_status == "healthy" else "degraded",
+            "database": db_status,
+            "environment": settings.ENVIRONMENT,
+            "mode": "gateway",
+            "api_prefix": "/api",
+            "timestamp": time.time()
+        }
+else:
+    @app.get("/health")
+    async def health_check():
+        """Detailed health check"""
+        from app.database import db
+
+        # Check database connection
+        try:
+            await db.client.admin.command('ping')
+            db_status = "healthy"
+        except Exception as e:
+            logger.error(f"Database health check failed: {e}")
+            db_status = "unhealthy"
+
+        return {
+            "status": "healthy" if db_status == "healthy" else "degraded",
+            "database": db_status,
+            "environment": settings.ENVIRONMENT,
+            "mode": "backend",
+            "api_prefix": "/",
+            "timestamp": time.time()
+        }
 
 # This is only used when running directly with `python app/main.py`
 # In production, uvicorn is started by systemd without SSL (Cloudflare handles TLS)
