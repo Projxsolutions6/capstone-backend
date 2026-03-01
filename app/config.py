@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     CLOUDINARY_CLOUD_NAME: str
     CLOUDINARY_API_KEY: str
     CLOUDINARY_API_SECRET: str
+    ONESIGNAL_APP_ID: str | None = None
+    ONESIGNAL_REST_API_KEY: str | None = None
+    ONESIGNAL_ENABLED: bool = False
     
     # Gemini
     GEMINI_API_KEY: str
