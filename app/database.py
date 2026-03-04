@@ -80,7 +80,28 @@ async def create_indexes():
         # Rate limiting collection
         await db.db.rate_limits.create_index("key", unique=True)
         await db.db.rate_limits.create_index("reset_at", expireAfterSeconds=0)
-        
+
+        # Stories collection
+        # TTL index: auto-delete expired stories after 24 h (expires_at is set on creation)
+        await db.db.stories.create_index("expires_at", expireAfterSeconds=0)
+        await db.db.stories.create_index("user_id")
+        await db.db.stories.create_index([("user_id", 1), ("created_at", -1)])
+        await db.db.stories.create_index([("created_at", -1)])
+
+        # Story views collection
+        await db.db.story_views.create_index([("story_id", 1), ("viewer_id", 1)], unique=True)
+        await db.db.story_views.create_index("story_id")
+        await db.db.story_views.create_index([("story_id", 1), ("viewed_at", -1)])
+
+        # Story reactions collection
+        await db.db.story_reactions.create_index([("story_id", 1), ("user_id", 1)], unique=True)
+        await db.db.story_reactions.create_index("story_id")
+
+        # Follows collection (for feed queries)
+        await db.db.follows.create_index([("follower_id", 1), ("following_id", 1)], unique=True)
+        await db.db.follows.create_index("follower_id")
+        await db.db.follows.create_index("following_id")
+
         logger.info("Database indexes created successfully")
         
     except Exception as e:

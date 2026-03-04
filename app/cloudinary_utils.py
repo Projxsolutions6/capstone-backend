@@ -25,13 +25,16 @@ cloudinary.config(
 
 class CloudinaryUploader:
     """Handle all Cloudinary upload operations"""
-    
+
     # Maximum file sizes
-    MAX_PROFILE_PICTURE_SIZE = 5 * 1024 * 1024  # 5MB
-    MAX_POST_IMAGE_SIZE = 10 * 1024 * 1024  # 10MB
-    
+    MAX_PROFILE_PICTURE_SIZE = 5 * 1024 * 1024   # 5MB
+    MAX_POST_IMAGE_SIZE = 10 * 1024 * 1024        # 10MB
+    MAX_STORY_IMAGE_SIZE = 10 * 1024 * 1024       # 10MB
+    MAX_STORY_VIDEO_SIZE = 50 * 1024 * 1024       # 50MB
+
     # Allowed formats
     ALLOWED_IMAGE_FORMATS = {"jpg", "jpeg", "png", "gif", "webp"}
+    ALLOWED_VIDEO_FORMATS = {"mp4", "mov", "avi", "webm", "mkv"}
     
     @staticmethod
     async def validate_image(file: UploadFile, max_size: int) -> bytes:
@@ -249,6 +252,126 @@ class CloudinaryUploader:
         except Exception as e:
             logger.error(f"Failed to delete image: {e}")
             return False
+
+    @staticmethod
+    async def validate_video(file: UploadFile, max_size: int) -> bytes:
+        """Validate video file type and size."""
+        # Check content type
+        if not file.content_type or not file.content_type.startswith("video/"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="File must be a video",
+            )
+
+        content = await file.read()
+
+        if len(content) > max_size:
+            max_size_mb = max_size / (1024 * 1024)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Video size must be less than {max_size_mb}MB",
+            )
+
+        # Basic check — video files start with known magic bytes
+        # MP4: ftyp, MOV: ftyp, WebM: 1a 45 df a3
+        magic = content[:12]
+        if not (
+            magic[4:8] in (b"ftyp", b"moov", b"mdat")  # MP4/MOV
+            or magic[:4] == b"\x1a\x45\xdf\xa3"         # WebM/MKV
+            or magic[:4] == b"RIFF"                      # AVI
+        ):
+            # Lenient: trust content-type header if magic bytes unrecognised
+            logger.warning("Video magic bytes unrecognised — trusting Content-Type header")
+
+        return content
+
+    @staticmethod
+    async def upload_story_image(
+        file: UploadFile,
+        user_id: str,
+        story_id: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Upload story photo to Cloudinary (max 10MB, portrait optimised)."""
+        try:
+            content = await CloudinaryUploader.validate_image(
+                file,
+                CloudinaryUploader.MAX_STORY_IMAGE_SIZE,
+            )
+
+            import uuid
+            unique_id = story_id or str(uuid.uuid4())
+
+            upload_result = cloudinary.uploader.upload(
+                content,
+                folder="story_media",
+                public_id=f"story_img_{user_id}_{unique_id}",
+                transformation=[
+                    {"width": 1080, "height": 1920, "crop": "limit"},
+                    {"quality": "auto:good"},
+                    {"fetch_format": "auto"},
+                ],
+            )
+
+            logger.info("Story image uploaded: %s", upload_result["secure_url"])
+            return {
+                "url": upload_result["secure_url"],
+                "public_id": upload_result["public_id"],
+                "resource_type": "image",
+            }
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Cloudinary story image upload failed: %s", e)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to upload story image",
+            )
+
+    @staticmethod
+    async def upload_story_video(
+        file: UploadFile,
+        user_id: str,
+        story_id: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Upload story video to Cloudinary (max 50MB)."""
+        try:
+            content = await CloudinaryUploader.validate_video(
+                file,
+                CloudinaryUploader.MAX_STORY_VIDEO_SIZE,
+            )
+
+            import uuid
+            unique_id = story_id or str(uuid.uuid4())
+
+            upload_result = cloudinary.uploader.upload(
+                content,
+                resource_type="video",
+                folder="story_media",
+                public_id=f"story_vid_{user_id}_{unique_id}",
+                transformation=[
+                    {"width": 1080, "height": 1920, "crop": "limit"},
+                    {"quality": "auto"},
+                    {"format": "mp4"},
+                ],
+            )
+
+            logger.info("Story video uploaded: %s", upload_result["secure_url"])
+            return {
+                "url": upload_result["secure_url"],
+                "public_id": upload_result["public_id"],
+                "resource_type": "video",
+            }
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Cloudinary story video upload failed: %s", e)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to upload story video",
+            )
+
 
 # Create singleton instance
 uploader = CloudinaryUploader()

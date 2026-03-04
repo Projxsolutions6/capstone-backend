@@ -37,6 +37,9 @@ class ModerationResult:
     categories: List[str] = field(default_factory=list)
     action: str = "allow"               # "allow" | "warn" | "block"
     reason: Optional[str] = None        # Human-readable reason (no raw text)
+    has_url_warning: bool = False       # True if content contains potentially unsafe URLs
+    scam_detected: bool = False         # True if scam/social-engineering patterns found
+    scam_types: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -45,6 +48,9 @@ class ModerationResult:
             "categories": self.categories,
             "action": self.action,
             "reason": self.reason,
+            "has_url_warning": self.has_url_warning,
+            "scam_detected": self.scam_detected,
+            "scam_types": self.scam_types,
         }
 
 
@@ -88,6 +94,27 @@ _SELF_HARM_PATTERNS: List[str] = [
     r'\b(suicid(e|al)|self.harm|cut\s+myself)\b',
 ]
 
+# ── Scam / fraud indicator patterns (for enhanced moderation) ────────────────
+_SCAM_INDICATOR_PATTERNS: List[str] = [
+    r'\b(send\s+(me\s+)?(money|bitcoin|btc|eth|gift\s+card))\b',
+    r'\b(you\s+(have\s+)?won|claim\s+your\s+prize)\b',
+    r'\b(free\s+(bitcoin|btc|eth|crypto|nft|money))\b',
+    r'\b(crypto\s+(giveaway|doubler|airdrop))\b',
+    r'\b(guaranteed\s+(profit|return|income|yield))\b',
+    r'\b(your\s+account\s+(has\s+been\s+)?(hacked|compromised|suspended))\b',
+    r'\b(verify\s+your\s+(account|identity)\s+(now|immediately))\b',
+    r'\b(western\s+union|moneygram|wire\s+transfer\s+to)\b',
+]
+
+# ── Phishing indicator patterns ───────────────────────────────────────────────
+_PHISHING_INDICATOR_PATTERNS: List[str] = [
+    r'\b(enter\s+your\s+(password|credentials|bank\s+details))\b',
+    r'\b(your\s+(password|card)\s+(has\s+been\s+)?(compromised|leaked))\b',
+    r'\b(click\s+(the\s+)?(link|button)\s+(below|here)\s+to\s+(verify|confirm|unlock))\b',
+    r'\b(i\s+(have\s+)?(hacked|accessed)\s+your\s+(device|camera|webcam))\b',
+    r'\b(pay\s+(bitcoin|crypto)\s+(or|and)\s+i\s+will\s+(post|share|release))\b',
+]
+
 
 # ── Moderator ─────────────────────────────────────────────────────────────────
 
@@ -108,6 +135,8 @@ class ContentModerator:
         self._threat_re = [re.compile(p, re.IGNORECASE) for p in _THREAT_PATTERNS]
         self._spam_re = [re.compile(p, re.IGNORECASE) for p in _SPAM_PATTERNS]
         self._self_harm_re = [re.compile(p, re.IGNORECASE) for p in _SELF_HARM_PATTERNS]
+        self._scam_re = [re.compile(p, re.IGNORECASE) for p in _SCAM_INDICATOR_PATTERNS]
+        self._phishing_re = [re.compile(p, re.IGNORECASE) for p in _PHISHING_INDICATOR_PATTERNS]
 
     def moderate(self, text: str) -> ModerationResult:
         """
@@ -153,9 +182,33 @@ class ContentModerator:
             categories.append("spam")
             severity = max(severity, 0.7)
 
+        # ── 6. Scam indicators ────────────────────────────────────────────────
+        scam_hits = sum(1 for p in self._scam_re if p.search(text))
+        scam_detected = scam_hits >= 1
+        if scam_detected:
+            categories.append("scam")
+            severity = max(severity, min(0.60 + scam_hits * 0.05, 0.85))
+
+        # ── 7. Phishing indicators ────────────────────────────────────────────
+        phishing_hits = sum(1 for p in self._phishing_re if p.search(text))
+        phishing_detected = phishing_hits >= 1
+        if phishing_detected:
+            categories.append("phishing")
+            severity = max(severity, 0.90)
+
         # ── Determine action ──────────────────────────────────────────────────
         is_flagged = bool(categories)
         action, reason = self._decide_action(severity, categories)
+
+        # ── URL warning (synchronous flag — full async scan done in route) ────
+        has_url_warning = bool(re.search(r'https?://\S+|\b\w+\.\w{2,}/', text))
+
+        # Collect scam_types for caller convenience
+        scam_types = []
+        if scam_detected:
+            scam_types.append("scam")
+        if phishing_detected:
+            scam_types.append("phishing")
 
         return ModerationResult(
             is_flagged=is_flagged,
@@ -163,6 +216,9 @@ class ContentModerator:
             categories=categories,
             action=action,
             reason=reason,
+            has_url_warning=has_url_warning,
+            scam_detected=scam_detected or phishing_detected,
+            scam_types=scam_types,
         )
 
     def is_safe(self, text: str) -> bool:
@@ -180,10 +236,16 @@ class ContentModerator:
     def _decide_action(severity: float, categories: List[str]) -> tuple[str, Optional[str]]:
         if "hate_speech" in categories or "threat" in categories:
             return "block", "Content violates community safety guidelines"
+        if "phishing" in categories:
+            return "block", "Content contains phishing indicators and has been blocked"
         if "spam" in categories:
             return "block", "Spam content detected"
+        if "scam" in categories and severity >= 0.80:
+            return "block", "Content contains scam indicators and has been blocked"
         if severity >= 0.7:
             return "block", "Content violates community guidelines"
+        if "scam" in categories:
+            return "warn", "Content may contain scam or fraud indicators — please verify before sharing"
         if severity >= 0.3:
             return "warn", "Content may not meet community standards"
         if categories:

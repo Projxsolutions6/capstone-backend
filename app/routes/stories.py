@@ -1,0 +1,543 @@
+"""
+app/routes/stories.py
+──────────────────────
+Stories endpoints
+
+Stories expire automatically after 24 hours (MongoDB TTL index on `expires_at`).
+
+Endpoints
+---------
+POST   /stories                    Create a story (text / photo / video)
+POST   /stories/upload-media       Upload story photo or video → returns Cloudinary URL
+GET    /stories/feed               Stories from followed users (grouped by user)
+GET    /stories/my                 Own stories (all, including expired)
+GET    /stories/{story_id}         Single story
+DELETE /stories/{story_id}         Delete own story
+POST   /stories/{story_id}/view    Record a story view
+POST   /stories/{story_id}/react   React to a story
+GET    /stories/{story_id}/viewers Story viewer list (own stories only)
+
+Security applied at every create / view endpoint:
+  - Moderation check (profanity, threats, scam, phishing)
+  - URL safety scan on text content
+  - Scam pattern detection
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+from bson import ObjectId
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+
+from app.auth import get_current_user, get_optional_user
+from app.cloudinary_utils import uploader
+from app.database import get_database
+from app.models import (
+    StoryCreate,
+    StoryFeedItem,
+    StoryReactionCreate,
+    StoryReactionResponse,
+    StoryResponse,
+)
+from app.services.moderation import content_moderator
+from app.services.scam_detector import scam_detector
+from app.services.url_safety import url_safety_checker
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/stories", tags=["Stories"])
+
+STORY_TTL_HOURS = 24
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+def _validate_object_id(value: str, label: str = "ID") -> ObjectId:
+    if not ObjectId.is_valid(value):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid {label}")
+    return ObjectId(value)
+
+
+async def _build_story_response(
+    story: dict,
+    author: dict,
+    viewer_id: Optional[str],
+    db,
+) -> StoryResponse:
+    """Convert a raw MongoDB story document to StoryResponse."""
+    story_id = str(story["_id"])
+
+    # Check if viewer has seen this story
+    has_viewed = False
+    if viewer_id:
+        has_viewed = await db.story_views.find_one(
+            {"story_id": story_id, "viewer_id": viewer_id}
+        ) is not None
+
+    # URL safety scan on text content (cached, fast)
+    url_warnings: list = []
+    text = story.get("text_content") or ""
+    if text:
+        scan = await url_safety_checker.scan_text(text)
+        url_warnings = url_safety_checker.get_warnings(scan)
+
+    return StoryResponse(
+        id=story_id,
+        user_id=str(story["user_id"]),
+        username=author.get("username", ""),
+        full_name=author.get("full_name", ""),
+        profile_picture=author.get("profile_picture"),
+        is_verified=author.get("is_verified", False),
+        content_type=story["content_type"],
+        text_content=story.get("text_content"),
+        media_url=story.get("media_url"),
+        background_color=story.get("background_color", "#000000"),
+        font_style=story.get("font_style", "default"),
+        created_at=story["created_at"],
+        expires_at=story["expires_at"],
+        view_count=story.get("view_count", 0),
+        reaction_count=story.get("reaction_count", 0),
+        has_viewed=has_viewed,
+        url_warnings=url_warnings,
+    )
+
+
+# ── Create story ───────────────────────────────────────────────────────────────
+
+@router.post("", response_model=StoryResponse, status_code=status.HTTP_201_CREATED)
+async def create_story(
+    story_data: StoryCreate,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Create a new story.
+
+    * **text** stories: provide `text_content`, `background_color`, `font_style`.
+    * **photo** / **video** stories: upload media first via `POST /stories/upload-media`,
+      then pass the returned URL as `media_url`.
+
+    Stories expire automatically after 24 hours.
+    """
+    user_id = str(current_user["_id"])
+    now = datetime.utcnow()
+
+    # ── Content moderation ─────────────────────────────────────────────────────
+    text_to_check = story_data.text_content or ""
+    if text_to_check:
+        mod_result = content_moderator.moderate(text_to_check)
+        if mod_result.action == "block":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=mod_result.reason or "Story content violates community guidelines",
+            )
+
+        # Scam / social-engineering check
+        scam_result = scam_detector.detect(text_to_check)
+        if scam_result.warning_level == "critical":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=scam_result.warning_message or "Story content flagged for potential scam",
+            )
+
+    # ── Persist ────────────────────────────────────────────────────────────────
+    doc = {
+        "user_id": user_id,
+        "content_type": story_data.content_type,
+        "text_content": story_data.text_content,
+        "media_url": story_data.media_url,
+        "background_color": story_data.background_color,
+        "font_style": story_data.font_style,
+        "created_at": now,
+        "expires_at": now + timedelta(hours=STORY_TTL_HOURS),
+        "view_count": 0,
+        "reaction_count": 0,
+    }
+    result = await db.stories.insert_one(doc)
+    doc["_id"] = result.inserted_id
+
+    logger.info("Story created by user %s (type=%s)", user_id, story_data.content_type)
+
+    return await _build_story_response(doc, current_user, viewer_id=user_id, db=db)
+
+
+# ── Upload story media ─────────────────────────────────────────────────────────
+
+@router.post("/upload-media")
+async def upload_story_media(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Upload a photo or video for use in a story.
+
+    * Images: max 10MB (JPG, PNG, GIF, WebP)
+    * Videos: max 50MB (MP4, MOV, AVI, WebM)
+
+    Returns a `media_url` to pass to `POST /stories`.
+    """
+    user_id = str(current_user["_id"])
+    content_type = file.content_type or ""
+
+    if content_type.startswith("image/"):
+        result = await uploader.upload_story_image(file=file, user_id=user_id)
+        media_type = "photo"
+    elif content_type.startswith("video/"):
+        result = await uploader.upload_story_video(file=file, user_id=user_id)
+        media_type = "video"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File must be an image or video",
+        )
+
+    return {
+        "message": "Media uploaded successfully",
+        "media_url": result["url"],
+        "public_id": result["public_id"],
+        "resource_type": result["resource_type"],
+        "media_type": media_type,
+    }
+
+
+# ── Stories feed ───────────────────────────────────────────────────────────────
+
+@router.get("/feed", response_model=List[StoryFeedItem])
+async def get_stories_feed(
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Get active stories from users the current user follows, plus own stories.
+    Stories are grouped by user; own stories appear first.
+    """
+    user_id = str(current_user["_id"])
+    now = datetime.utcnow()
+
+    # Collect followed user IDs
+    cursor = db.follows.find({"follower_id": user_id}, {"following_id": 1})
+    follows = await cursor.to_list(length=500)
+    followed_ids = [f["following_id"] for f in follows]
+
+    # Include own ID so own stories appear in the feed
+    all_ids = [user_id] + followed_ids
+
+    # Fetch active stories (not expired) for all those users
+    cursor = db.stories.find(
+        {"user_id": {"$in": all_ids}, "expires_at": {"$gt": now}},
+        sort=[("created_at", -1)],
+    )
+    raw_stories = await cursor.to_list(length=500)
+
+    if not raw_stories:
+        return []
+
+    # Batch-load user documents
+    unique_user_ids = list({s["user_id"] for s in raw_stories})
+    cursor = db.users.find(
+        {"_id": {"$in": [ObjectId(uid) for uid in unique_user_ids if ObjectId.is_valid(uid)]}},
+        {"_id": 1, "username": 1, "full_name": 1, "profile_picture": 1, "is_verified": 1},
+    )
+    user_docs = await cursor.to_list(length=500)
+    user_map = {str(u["_id"]): u for u in user_docs}
+
+    # Batch-load views for this viewer
+    story_ids = [str(s["_id"]) for s in raw_stories]
+    cursor = db.story_views.find({"story_id": {"$in": story_ids}, "viewer_id": user_id})
+    view_docs = await cursor.to_list(length=2000)
+    viewed_story_ids = {v["story_id"] for v in view_docs}
+
+    # Batch URL safety scan — only for text stories
+    url_warnings_map: dict = {}
+    for story in raw_stories:
+        text = story.get("text_content") or ""
+        if text:
+            scan = await url_safety_checker.scan_text(text)
+            url_warnings_map[str(story["_id"])] = url_safety_checker.get_warnings(scan)
+
+    # Group by user
+    groups: dict = {}
+    for story in raw_stories:
+        uid = story["user_id"]
+        if uid not in groups:
+            groups[uid] = []
+        groups[uid].append(story)
+
+    # Build response: own stories first, then others
+    feed_items: List[StoryFeedItem] = []
+    ordered_ids = [user_id] + [uid for uid in unique_user_ids if uid != user_id]
+
+    for uid in ordered_ids:
+        if uid not in groups:
+            continue
+        author = user_map.get(uid, {})
+        stories_for_user = groups[uid]
+        story_responses = []
+        has_unseen = False
+
+        for story in stories_for_user:
+            sid = str(story["_id"])
+            has_viewed = sid in viewed_story_ids
+            if not has_viewed:
+                has_unseen = True
+
+            story_responses.append(
+                StoryResponse(
+                    id=sid,
+                    user_id=uid,
+                    username=author.get("username", ""),
+                    full_name=author.get("full_name", ""),
+                    profile_picture=author.get("profile_picture"),
+                    is_verified=author.get("is_verified", False),
+                    content_type=story["content_type"],
+                    text_content=story.get("text_content"),
+                    media_url=story.get("media_url"),
+                    background_color=story.get("background_color", "#000000"),
+                    font_style=story.get("font_style", "default"),
+                    created_at=story["created_at"],
+                    expires_at=story["expires_at"],
+                    view_count=story.get("view_count", 0),
+                    reaction_count=story.get("reaction_count", 0),
+                    has_viewed=has_viewed,
+                    url_warnings=url_warnings_map.get(sid, []),
+                )
+            )
+
+        feed_items.append(
+            StoryFeedItem(
+                user_id=uid,
+                username=author.get("username", ""),
+                full_name=author.get("full_name", ""),
+                profile_picture=author.get("profile_picture"),
+                is_verified=author.get("is_verified", False),
+                stories=story_responses,
+                has_unseen=has_unseen,
+            )
+        )
+
+    return feed_items
+
+
+# ── Own stories ────────────────────────────────────────────────────────────────
+
+@router.get("/my", response_model=List[StoryResponse])
+async def get_my_stories(
+    include_expired: bool = Query(default=False),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """Get own stories. By default returns only active (non-expired) stories."""
+    user_id = str(current_user["_id"])
+    query: dict = {"user_id": user_id}
+    if not include_expired:
+        query["expires_at"] = {"$gt": datetime.utcnow()}
+
+    cursor = db.stories.find(query, sort=[("created_at", -1)])
+    stories = await cursor.to_list(length=100)
+
+    return [
+        await _build_story_response(s, current_user, viewer_id=user_id, db=db)
+        for s in stories
+    ]
+
+
+# ── Single story ───────────────────────────────────────────────────────────────
+
+@router.get("/{story_id}", response_model=StoryResponse)
+async def get_story(
+    story_id: str,
+    current_user: Optional[dict] = Depends(get_optional_user),
+    db=Depends(get_database),
+):
+    """Get a single story by ID."""
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid})
+
+    if not story:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found")
+
+    if story["expires_at"] < datetime.utcnow():
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Story has expired")
+
+    author = await db.users.find_one(
+        {"_id": ObjectId(story["user_id"])},
+        {"_id": 1, "username": 1, "full_name": 1, "profile_picture": 1, "is_verified": 1},
+    )
+    if not author:
+        author = {}
+
+    viewer_id = str(current_user["_id"]) if current_user else None
+    return await _build_story_response(story, author, viewer_id=viewer_id, db=db)
+
+
+# ── Delete story ───────────────────────────────────────────────────────────────
+
+@router.delete("/{story_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_story(
+    story_id: str,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """Delete own story (also removes associated views and reactions)."""
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid})
+
+    if not story:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found")
+
+    if story["user_id"] != str(current_user["_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own stories",
+        )
+
+    # Delete story + associated data
+    await db.stories.delete_one({"_id": oid})
+    await db.story_views.delete_many({"story_id": story_id})
+    await db.story_reactions.delete_many({"story_id": story_id})
+
+    logger.info("Story %s deleted by user %s", story_id, str(current_user["_id"]))
+
+
+# ── View story ─────────────────────────────────────────────────────────────────
+
+@router.post("/{story_id}/view", status_code=status.HTTP_200_OK)
+async def view_story(
+    story_id: str,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """Record that the current user viewed a story (idempotent)."""
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid, "expires_at": {"$gt": datetime.utcnow()}})
+
+    if not story:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Story not found or has expired",
+        )
+
+    viewer_id = str(current_user["_id"])
+    # Idempotent insert via upsert
+    existing = await db.story_views.find_one({"story_id": story_id, "viewer_id": viewer_id})
+    if not existing:
+        await db.story_views.insert_one(
+            {"story_id": story_id, "viewer_id": viewer_id, "viewed_at": datetime.utcnow()}
+        )
+        await db.stories.update_one({"_id": oid}, {"$inc": {"view_count": 1}})
+
+    return {"message": "View recorded", "story_id": story_id}
+
+
+# ── React to story ─────────────────────────────────────────────────────────────
+
+@router.post("/{story_id}/react", response_model=StoryReactionResponse)
+async def react_to_story(
+    story_id: str,
+    reaction: StoryReactionCreate,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    React to a story. Each user can have one active reaction per story
+    (calling again replaces the previous reaction).
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid, "expires_at": {"$gt": datetime.utcnow()}})
+
+    if not story:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Story not found or has expired",
+        )
+
+    user_id = str(current_user["_id"])
+    existing = await db.story_reactions.find_one({"story_id": story_id, "user_id": user_id})
+
+    if existing:
+        await db.story_reactions.update_one(
+            {"_id": existing["_id"]},
+            {"$set": {"reaction_type": reaction.reaction_type, "updated_at": datetime.utcnow()}},
+        )
+    else:
+        await db.story_reactions.insert_one(
+            {
+                "story_id": story_id,
+                "user_id": user_id,
+                "reaction_type": reaction.reaction_type,
+                "created_at": datetime.utcnow(),
+            }
+        )
+        await db.stories.update_one({"_id": oid}, {"$inc": {"reaction_count": 1}})
+
+    total = await db.story_reactions.count_documents({"story_id": story_id})
+    return StoryReactionResponse(
+        story_id=story_id,
+        reaction_type=reaction.reaction_type,
+        total_reactions=total,
+    )
+
+
+# ── Story viewers ──────────────────────────────────────────────────────────────
+
+@router.get("/{story_id}/viewers")
+async def get_story_viewers(
+    story_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Get the list of users who viewed a story (own stories only).
+    Returns viewer profiles ordered by most recent view first.
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid})
+
+    if not story:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found")
+
+    if story["user_id"] != str(current_user["_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only view viewers of your own stories",
+        )
+
+    cursor = db.story_views.find(
+        {"story_id": story_id},
+        sort=[("viewed_at", -1)],
+    ).skip(offset).limit(limit)
+    views = await cursor.to_list(length=limit)
+
+    viewer_ids = [v["viewer_id"] for v in views]
+    if not viewer_ids:
+        return {"viewers": [], "total": 0}
+
+    cursor = db.users.find(
+        {"_id": {"$in": [ObjectId(vid) for vid in viewer_ids if ObjectId.is_valid(vid)]}},
+        {"_id": 1, "username": 1, "full_name": 1, "profile_picture": 1, "is_verified": 1},
+    )
+    user_docs = await cursor.to_list(length=limit)
+    user_map = {str(u["_id"]): u for u in user_docs}
+
+    viewers = []
+    for view in views:
+        uid = view["viewer_id"]
+        u = user_map.get(uid, {})
+        viewers.append(
+            {
+                "user_id": uid,
+                "username": u.get("username", "Unknown"),
+                "full_name": u.get("full_name", ""),
+                "profile_picture": u.get("profile_picture"),
+                "is_verified": u.get("is_verified", False),
+                "viewed_at": view["viewed_at"],
+            }
+        )
+
+    total = await db.story_views.count_documents({"story_id": story_id})
+    return {"viewers": viewers, "total": total}

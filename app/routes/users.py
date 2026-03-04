@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, File, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, File, UploadFile, Header
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 from app.models import (
     ModeSwitch, PublicUserProfile, UserUpdate, UserProfile,
     FollowAction, FollowResponse, SearchQuery, SearchResult, PostResponse
@@ -10,6 +10,7 @@ from app.database import get_database
 from app.rate_limiting import check_general_rate_limit, get_client_ip
 from bson import ObjectId
 import logging
+import os
 import re
 from app.cloudinary_utils import uploader
 
@@ -594,6 +595,63 @@ async def delete_profile_picture(
         "message": "Profile picture deleted successfully",
         "deleted_from_cloudinary": deleted
     }
+
+# ==================== Verified Badge (Admin-only) ====================
+
+@router.patch("/{user_id}/verify")
+async def set_user_verified(
+    user_id: str,
+    verified: bool = True,
+    x_admin_secret: Optional[str] = Header(default=None, alias="X-Admin-Secret"),
+    db=Depends(get_database),
+):
+    """
+    Grant or revoke verified status for a user account.
+
+    Requires the `X-Admin-Secret` header to match the `ADMIN_SECRET_KEY`
+    environment variable. This endpoint is intentionally not protected by
+    standard JWT auth so that admin scripts can call it without a user token.
+
+    Query parameter `verified=false` revokes the badge.
+    """
+    # Authenticate admin via secret header
+    admin_secret = os.environ.get("ADMIN_SECRET_KEY", "")
+    if not admin_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verified badge management is not configured on this server",
+        )
+
+    if x_admin_secret != admin_secret:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid admin secret",
+        )
+
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID",
+        )
+
+    user = await db.users.find_one({"_id": ObjectId(user_id)})
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    await db.users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"is_verified": verified, "updated_at": datetime.utcnow()}},
+    )
+
+    action = "granted" if verified else "revoked"
+    logger.info("Verified badge %s for user %s (%s)", action, user_id, user.get("username"))
+
+    return {
+        "message": f"Verified badge {action} for @{user.get('username')}",
+        "user_id": user_id,
+        "is_verified": verified,
+    }
+
 
 # ==================== Search (uses cached counts) ====================
 

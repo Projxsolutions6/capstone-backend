@@ -9,7 +9,7 @@ import uvicorn
 import os
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
-from app.routes import auth, posts, messages, ai, ml, users
+from app.routes import auth, posts, messages, ai, ml, users, stories, security
 from app.waf import WAFMiddleware
 from app.size_limiter import RequestSizeLimiter
 from app.secure_logging import SecureLoggingMiddleware
@@ -51,8 +51,12 @@ async def lifespan(app: FastAPI):
 # Create FastAPI app
 app = FastAPI(
     title="AI-Augmented Social Media Platform",
-    description="Production-grade backend for dual-feed social platform with AI assistance, ML recommendations, real-time messaging, and secure session management",
-    version="2.1.0",
+    description=(
+        "Production-grade backend for dual-feed social platform with AI assistance, "
+        "ML recommendations, real-time messaging, ephemeral stories, URL safety validation, "
+        "scam detection, and secure session management"
+    ),
+    version="2.2.0",
     lifespan=lifespan
 )
 
@@ -138,6 +142,8 @@ app.include_router(posts.router, prefix=API_PREFIX)
 app.include_router(messages.router, prefix=API_PREFIX)
 app.include_router(ai.router, prefix=API_PREFIX)
 app.include_router(ml.router, prefix=API_PREFIX)
+app.include_router(stories.router, prefix=API_PREFIX)
+app.include_router(security.router, prefix=API_PREFIX)
 
 # Root endpoint
 @app.get("/")
@@ -160,7 +166,12 @@ async def root():
             "Real-time messaging via WebSocket",
             "Secure logout with token revocation",
             "Multi-device session management",
-            "Robust security (JWT, rate limiting, brute-force protection, token blacklisting)"
+            "Robust security (JWT, rate limiting, brute-force protection, token blacklisting)",
+            "Stories (text, photo, video — 24-hour expiry)",
+            "URL safety validation (local blacklist + Google Safe Browsing)",
+            "Scam & phishing pattern detection",
+            "Social engineering detection (financial fraud, impersonation, romance scam)",
+            "Verified account badges",
         ],
         "endpoints": {
             "auth": {
@@ -266,6 +277,23 @@ async def root():
             "WebSocket real-time messaging",
             "Mode-aware unified feed",
             "mTLS security for gateway"
+        ],
+        "new_in_v2_2": [
+            "POST /stories - Create story (text/photo/video, 24h expiry)",
+            "POST /stories/upload-media - Upload story photo or video",
+            "GET /stories/feed - Stories from followed users (grouped)",
+            "GET /stories/my - Own stories",
+            "GET /stories/{id} - Single story",
+            "DELETE /stories/{id} - Delete own story",
+            "POST /stories/{id}/view - Record story view",
+            "POST /stories/{id}/react - React to story",
+            "GET /stories/{id}/viewers - Story viewer list",
+            "GET /security/check-url - URL safety check (blacklist + Safe Browsing)",
+            "POST /security/scan-content - Scan text for URLs + scam patterns",
+            "GET /security/url-warning-info - Threat type explanations",
+            "PATCH /users/{id}/verify - Grant/revoke verified badge (admin)",
+            "Enhanced moderation: scam + phishing indicators",
+            "Scam/social-engineering detection on all story/post content"
         ]
     }
 

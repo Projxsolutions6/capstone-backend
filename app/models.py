@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field, validator
-from typing import Optional, List, Literal
+from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime
 from bson import ObjectId
 
@@ -251,6 +251,106 @@ class FeedScoreMetadata(BaseModel):
 class RecommendationRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
     feed_type: Literal["public", "anonymous", "mixed"] = "mixed"
+
+# ==================== Story Models ====================
+
+class StoryCreate(BaseModel):
+    """Create a new story (text, photo, or video)."""
+    content_type: Literal["text", "photo", "video"]
+    text_content: Optional[str] = Field(None, max_length=500)
+    media_url: Optional[str] = None           # Pre-uploaded Cloudinary URL
+    background_color: Optional[str] = "#000000"  # Hex colour for text stories
+    font_style: Optional[str] = Field("default", pattern=r"^(default|bold|italic|script)$")
+
+    @validator("text_content")
+    def text_required_for_text_story(cls, v, values):
+        if values.get("content_type") == "text" and not v:
+            raise ValueError("text_content is required for text stories")
+        return v
+
+    @validator("media_url")
+    def media_required_for_media_story(cls, v, values):
+        if values.get("content_type") in ("photo", "video") and not v:
+            raise ValueError("media_url is required for photo/video stories")
+        return v
+
+    @validator("background_color")
+    def validate_hex_color(cls, v):
+        if v and not v.startswith("#"):
+            raise ValueError("background_color must be a hex colour (e.g. #000000)")
+        return v
+
+
+class StoryResponse(BaseModel):
+    """Public-facing story response."""
+    id: str
+    user_id: str
+    username: str
+    full_name: str
+    profile_picture: Optional[str] = None
+    is_verified: bool = False
+    content_type: str                         # "text" | "photo" | "video"
+    text_content: Optional[str] = None
+    media_url: Optional[str] = None
+    background_color: Optional[str] = "#000000"
+    font_style: Optional[str] = "default"
+    created_at: datetime
+    expires_at: datetime
+    view_count: int = 0
+    reaction_count: int = 0
+    has_viewed: bool = False                  # Whether the requesting user has viewed
+    url_warnings: List[Dict[str, Any]] = []  # Security: flagged URLs in text content
+
+    class Config:
+        json_encoders = {ObjectId: str}
+
+
+class StoryFeedItem(BaseModel):
+    """A single user's stories grouped for the feed."""
+    user_id: str
+    username: str
+    full_name: str
+    profile_picture: Optional[str] = None
+    is_verified: bool = False
+    stories: List[StoryResponse]
+    has_unseen: bool = False                  # Any unseen stories from this user
+
+    class Config:
+        json_encoders = {ObjectId: str}
+
+
+class StoryReactionCreate(BaseModel):
+    reaction_type: Literal["heart", "laugh", "wow", "sad", "angry", "thumbs_up"]
+
+
+class StoryReactionResponse(BaseModel):
+    story_id: str
+    reaction_type: str
+    total_reactions: int
+
+
+# ==================== Security / URL Safety Models ====================
+
+class URLCheckRequest(BaseModel):
+    url: str = Field(..., min_length=3, max_length=2000)
+
+
+class URLCheckResponse(BaseModel):
+    url: str
+    is_safe: bool
+    threat_type: Optional[str] = None
+    confidence: float
+    warning_message: Optional[str] = None
+
+
+class ContentSecurityScanResult(BaseModel):
+    """Result of scanning a piece of content for URLs and scam patterns."""
+    url_warnings: List[Dict[str, Any]] = []
+    scam_detected: bool = False
+    scam_confidence: float = 0.0
+    scam_types: List[str] = []
+    warning_level: str = "none"
+
 
 # Update forward references
 SearchResult.model_rebuild()

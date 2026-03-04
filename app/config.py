@@ -52,7 +52,14 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 60
     ANON_POST_LIMIT_PER_HOUR: int = 10
     AI_REQUEST_LIMIT_PER_HOUR: int = 20
-    JWT_SECRET: str = HARDCODED_SECRET or "fallback-secret"    
+    JWT_SECRET: str = HARDCODED_SECRET or "fallback-secret"
+
+    # Security
+    # Optional Google Safe Browsing API key for URL threat intelligence
+    GOOGLE_SAFE_BROWSING_API_KEY: str = ""
+    # Secret header required by PATCH /users/{id}/verify (admin-only endpoint)
+    ADMIN_SECRET_KEY: str = ""
+
     
 
     @property
