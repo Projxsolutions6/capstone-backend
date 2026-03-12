@@ -7,6 +7,41 @@ import time
 import ssl
 import uvicorn
 import os
+
+
+class LoggingMiddleware:
+    """Pure ASGI request logging middleware — avoids BaseHTTPMiddleware stacking bug."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        start_time = time.time()
+        method = scope.get("method", "")
+        path = scope.get("path", "")
+        _logger = logging.getLogger("app.main")
+        _logger.info(f"Request: {method} {path}")
+
+        status_code = [None]
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                status_code[0] = message["status"]
+                process_time = time.time() - start_time
+                headers = list(message.get("headers", []))
+                headers.append((b"x-process-time", f"{process_time:.6f}".encode()))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+        process_time = time.time() - start_time
+        _logger.info(f"Completed in {process_time:.3f}s - Status: {status_code[0]}")
+
+
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
 from app.routes import auth, posts, messages, ai, ml, users, stories, security
@@ -60,9 +95,10 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-app.add_middleware(SecureLoggingMiddleware)  # Add first (logs everything)
-app.add_middleware(WAFMiddleware)            # Check for attacks
-app.add_middleware(RequestSizeLimiter)       # Limit request size
+app.add_middleware(LoggingMiddleware)        # Outermost: timing + request log
+app.add_middleware(SecureLoggingMiddleware)  # Sensitive data guard
+app.add_middleware(WAFMiddleware)            # Attack pattern detection
+app.add_middleware(RequestSizeLimiter)       # Payload size limit
 
 
 # ✅ Add mTLS middleware for GATEWAY MODE ONLY (port 8001)
@@ -97,27 +133,6 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["*"]
 )
-
-# Request logging middleware
-@app.middleware("http")
-async def log_requests(request: Request, call_next):
-    """Log all requests with timing"""
-    start_time = time.time()
-
-    # Log request
-    logger.info(f"Request: {request.method} {request.url.path}")
-
-    # Process request
-    response = await call_next(request)
-
-    # Log response time
-    process_time = time.time() - start_time
-    logger.info(f"Completed in {process_time:.3f}s - Status: {response.status_code}")
-
-    # Add timing header
-    response.headers["X-Process-Time"] = str(process_time)
-
-    return response
 
 # Global exception handler
 @app.exception_handler(Exception)

@@ -1,8 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(python -c \"import ast, sys; files=[''app/models.py'',''app/services/url_safety.py'',''app/services/scam_detector.py'',''app/services/moderation.py'',''app/routes/stories.py'',''app/routes/security.py'',''app/routes/users.py'',''app/database.py'',''app/main.py'',''app/config.py'']; [print\\(f\\) or ast.parse\\(open\\(f\\).read\\(\\)\\) for f in files]; print\\(''All files parse OK''\\)\")",
-      "Bash(python -c \":*)"
-    ]
-  }
-}
