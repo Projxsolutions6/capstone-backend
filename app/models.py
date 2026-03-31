@@ -298,7 +298,10 @@ class StoryResponse(BaseModel):
     expires_at: datetime
     view_count: int = 0
     reaction_count: int = 0
+    like_count: int = 0
+    reply_count: int = 0
     has_viewed: bool = False                  # Whether the requesting user has viewed
+    has_liked: bool = False                   # Whether the requesting user has liked
     url_warnings: List[Dict[str, Any]] = []  # Security: flagged URLs in text content
 
     class Config:
@@ -327,6 +330,30 @@ class StoryReactionResponse(BaseModel):
     story_id: str
     reaction_type: str
     total_reactions: int
+
+
+class StoryLikeResponse(BaseModel):
+    story_id: str
+    liked: bool          # True = liked, False = unliked
+    like_count: int
+
+
+class StoryReplyCreate(BaseModel):
+    content: str = Field(..., min_length=1, max_length=500)
+
+
+class StoryReplyResponse(BaseModel):
+    id: str
+    story_id: str
+    sender_id: str
+    sender_username: str
+    sender_full_name: str
+    sender_profile_picture: Optional[str] = None
+    content: str
+    created_at: datetime
+
+    class Config:
+        json_encoders = {ObjectId: str}
 
 
 # ==================== Security / URL Safety Models ====================

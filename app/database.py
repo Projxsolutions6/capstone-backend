@@ -97,6 +97,14 @@ async def create_indexes():
         await db.db.story_reactions.create_index([("story_id", 1), ("user_id", 1)], unique=True)
         await db.db.story_reactions.create_index("story_id")
 
+        # Story likes collection
+        await db.db.story_likes.create_index([("story_id", 1), ("user_id", 1)], unique=True)
+        await db.db.story_likes.create_index("story_id")
+
+        # Story replies collection
+        await db.db.story_replies.create_index([("story_id", 1), ("created_at", -1)])
+        await db.db.story_replies.create_index("sender_id")
+
         # Follows collection (for feed queries)
         await db.db.follows.create_index([("follower_id", 1), ("following_id", 1)], unique=True)
         await db.db.follows.create_index("follower_id")

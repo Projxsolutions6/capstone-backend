@@ -15,6 +15,10 @@ GET    /stories/{story_id}         Single story
 DELETE /stories/{story_id}         Delete own story
 POST   /stories/{story_id}/view    Record a story view
 POST   /stories/{story_id}/react   React to a story
+POST   /stories/{story_id}/like    Toggle like on a story
+GET    /stories/{story_id}/likes   Liker list (own stories only)
+POST   /stories/{story_id}/reply   Send a text reply to a story
+GET    /stories/{story_id}/replies Story replies (owner sees all; others see own)
 GET    /stories/{story_id}/viewers Story viewer list (own stories only)
 
 Security applied at every create / view endpoint:
@@ -38,8 +42,11 @@ from app.database import get_database
 from app.models import (
     StoryCreate,
     StoryFeedItem,
+    StoryLikeResponse,
     StoryReactionCreate,
     StoryReactionResponse,
+    StoryReplyCreate,
+    StoryReplyResponse,
     StoryResponse,
 )
 from app.services.moderation import content_moderator
@@ -70,11 +77,15 @@ async def _build_story_response(
     """Convert a raw MongoDB story document to StoryResponse."""
     story_id = str(story["_id"])
 
-    # Check if viewer has seen this story
+    # Check if viewer has seen / liked this story
     has_viewed = False
+    has_liked = False
     if viewer_id:
         has_viewed = await db.story_views.find_one(
             {"story_id": story_id, "viewer_id": viewer_id}
+        ) is not None
+        has_liked = await db.story_likes.find_one(
+            {"story_id": story_id, "user_id": viewer_id}
         ) is not None
 
     # URL safety scan on text content (cached, fast)
@@ -83,6 +94,9 @@ async def _build_story_response(
     if text:
         scan = await url_safety_checker.scan_text(text)
         url_warnings = url_safety_checker.get_warnings(scan)
+
+    like_count = await db.story_likes.count_documents({"story_id": story_id})
+    reply_count = await db.story_replies.count_documents({"story_id": story_id})
 
     return StoryResponse(
         id=story_id,
@@ -100,7 +114,10 @@ async def _build_story_response(
         expires_at=story["expires_at"],
         view_count=story.get("view_count", 0),
         reaction_count=story.get("reaction_count", 0),
+        like_count=like_count,
+        reply_count=reply_count,
         has_viewed=has_viewed,
+        has_liked=has_liked,
         url_warnings=url_warnings,
     )
 
@@ -244,11 +261,22 @@ async def get_stories_feed(
     user_docs = await cursor.to_list(length=500)
     user_map = {str(u["_id"]): u for u in user_docs}
 
-    # Batch-load views for this viewer
+    # Batch-load views and likes for this viewer
     story_ids = [str(s["_id"]) for s in raw_stories]
     cursor = db.story_views.find({"story_id": {"$in": story_ids}, "viewer_id": user_id})
     view_docs = await cursor.to_list(length=2000)
     viewed_story_ids = {v["story_id"] for v in view_docs}
+
+    cursor = db.story_likes.find({"story_id": {"$in": story_ids}, "user_id": user_id})
+    like_docs = await cursor.to_list(length=2000)
+    liked_story_ids = {lk["story_id"] for lk in like_docs}
+
+    # Batch-load like counts and reply counts per story
+    like_count_map: dict = {}
+    reply_count_map: dict = {}
+    for sid in story_ids:
+        like_count_map[sid] = await db.story_likes.count_documents({"story_id": sid})
+        reply_count_map[sid] = await db.story_replies.count_documents({"story_id": sid})
 
     # Batch URL safety scan — only for text stories
     url_warnings_map: dict = {}
@@ -301,7 +329,10 @@ async def get_stories_feed(
                     expires_at=story["expires_at"],
                     view_count=story.get("view_count", 0),
                     reaction_count=story.get("reaction_count", 0),
+                    like_count=like_count_map.get(sid, 0),
+                    reply_count=reply_count_map.get(sid, 0),
                     has_viewed=has_viewed,
+                    has_liked=sid in liked_story_ids,
                     url_warnings=url_warnings_map.get(sid, []),
                 )
             )
@@ -398,6 +429,8 @@ async def delete_story(
     await db.stories.delete_one({"_id": oid})
     await db.story_views.delete_many({"story_id": story_id})
     await db.story_reactions.delete_many({"story_id": story_id})
+    await db.story_likes.delete_many({"story_id": story_id})
+    await db.story_replies.delete_many({"story_id": story_id})
 
     logger.info("Story %s deleted by user %s", story_id, str(current_user["_id"]))
 
@@ -479,6 +512,232 @@ async def react_to_story(
         reaction_type=reaction.reaction_type,
         total_reactions=total,
     )
+
+
+# ── Like / unlike story ────────────────────────────────────────────────────────
+
+@router.post("/{story_id}/like", response_model=StoryLikeResponse)
+async def like_story(
+    story_id: str,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Toggle a like on a story. Calling once likes it; calling again unlikes it.
+    Cannot like your own story.
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid, "expires_at": {"$gt": datetime.utcnow()}})
+
+    if not story:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Story not found or has expired",
+        )
+
+    user_id = str(current_user["_id"])
+    if story["user_id"] == user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot like your own story",
+        )
+
+    existing = await db.story_likes.find_one({"story_id": story_id, "user_id": user_id})
+
+    if existing:
+        await db.story_likes.delete_one({"_id": existing["_id"]})
+        liked = False
+    else:
+        await db.story_likes.insert_one(
+            {"story_id": story_id, "user_id": user_id, "created_at": datetime.utcnow()}
+        )
+        liked = True
+
+    like_count = await db.story_likes.count_documents({"story_id": story_id})
+    return StoryLikeResponse(story_id=story_id, liked=liked, like_count=like_count)
+
+
+@router.get("/{story_id}/likes")
+async def get_story_likes(
+    story_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Get the list of users who liked a story (own stories only).
+    Returns liker profiles ordered by most recent like first.
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid})
+
+    if not story:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found")
+
+    if story["user_id"] != str(current_user["_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only view likes on your own stories",
+        )
+
+    cursor = db.story_likes.find(
+        {"story_id": story_id},
+        sort=[("created_at", -1)],
+    ).skip(offset).limit(limit)
+    like_docs = await cursor.to_list(length=limit)
+
+    liker_ids = [lk["user_id"] for lk in like_docs]
+    if not liker_ids:
+        return {"likers": [], "total": 0}
+
+    cursor = db.users.find(
+        {"_id": {"$in": [ObjectId(uid) for uid in liker_ids if ObjectId.is_valid(uid)]}},
+        {"_id": 1, "username": 1, "full_name": 1, "profile_picture": 1, "is_verified": 1},
+    )
+    user_docs = await cursor.to_list(length=limit)
+    user_map = {str(u["_id"]): u for u in user_docs}
+
+    likers = []
+    for lk in like_docs:
+        uid = lk["user_id"]
+        u = user_map.get(uid, {})
+        likers.append(
+            {
+                "user_id": uid,
+                "username": u.get("username", "Unknown"),
+                "full_name": u.get("full_name", ""),
+                "profile_picture": u.get("profile_picture"),
+                "is_verified": u.get("is_verified", False),
+                "liked_at": lk["created_at"],
+            }
+        )
+
+    total = await db.story_likes.count_documents({"story_id": story_id})
+    return {"likers": likers, "total": total}
+
+
+# ── Reply to story ─────────────────────────────────────────────────────────────
+
+@router.post("/{story_id}/reply", response_model=StoryReplyResponse, status_code=status.HTTP_201_CREATED)
+async def reply_to_story(
+    story_id: str,
+    reply: StoryReplyCreate,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Send a text reply to a story. The story owner can see all replies via
+    `GET /stories/{story_id}/replies`. The story must be active (not expired).
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid, "expires_at": {"$gt": datetime.utcnow()}})
+
+    if not story:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Story not found or has expired",
+        )
+
+    # Content moderation
+    mod_result = content_moderator.moderate(reply.content)
+    if mod_result.action == "block":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=mod_result.reason or "Reply content violates community guidelines",
+        )
+
+    scam_result = scam_detector.detect(reply.content)
+    if scam_result.warning_level == "critical":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=scam_result.warning_message or "Reply content flagged for potential scam",
+        )
+
+    sender_id = str(current_user["_id"])
+    now = datetime.utcnow()
+    doc = {
+        "story_id": story_id,
+        "story_owner_id": story["user_id"],
+        "sender_id": sender_id,
+        "content": reply.content,
+        "created_at": now,
+    }
+    result = await db.story_replies.insert_one(doc)
+
+    logger.info("Story reply %s on story %s by user %s", result.inserted_id, story_id, sender_id)
+
+    return StoryReplyResponse(
+        id=str(result.inserted_id),
+        story_id=story_id,
+        sender_id=sender_id,
+        sender_username=current_user.get("username", ""),
+        sender_full_name=current_user.get("full_name", ""),
+        sender_profile_picture=current_user.get("profile_picture"),
+        content=reply.content,
+        created_at=now,
+    )
+
+
+@router.get("/{story_id}/replies", response_model=List[StoryReplyResponse])
+async def get_story_replies(
+    story_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_database),
+):
+    """
+    Get replies for a story.
+
+    * **Story owner**: sees all replies.
+    * **Other users**: see only their own replies.
+    """
+    oid = _validate_object_id(story_id, "story ID")
+    story = await db.stories.find_one({"_id": oid})
+
+    if not story:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found")
+
+    user_id = str(current_user["_id"])
+    is_owner = story["user_id"] == user_id
+
+    query = {"story_id": story_id}
+    if not is_owner:
+        query["sender_id"] = user_id
+
+    cursor = db.story_replies.find(
+        query, sort=[("created_at", -1)]
+    ).skip(offset).limit(limit)
+    reply_docs = await cursor.to_list(length=limit)
+
+    if not reply_docs:
+        return []
+
+    sender_ids = list({r["sender_id"] for r in reply_docs})
+    cursor = db.users.find(
+        {"_id": {"$in": [ObjectId(sid) for sid in sender_ids if ObjectId.is_valid(sid)]}},
+        {"_id": 1, "username": 1, "full_name": 1, "profile_picture": 1},
+    )
+    user_docs = await cursor.to_list(length=limit)
+    user_map = {str(u["_id"]): u for u in user_docs}
+
+    responses = []
+    for r in reply_docs:
+        sender = user_map.get(r["sender_id"], {})
+        responses.append(
+            StoryReplyResponse(
+                id=str(r["_id"]),
+                story_id=story_id,
+                sender_id=r["sender_id"],
+                sender_username=sender.get("username", "Unknown"),
+                sender_full_name=sender.get("full_name", ""),
+                sender_profile_picture=sender.get("profile_picture"),
+                content=r["content"],
+                created_at=r["created_at"],
+            )
+        )
+    return responses
 
 
 # ── Story viewers ──────────────────────────────────────────────────────────────
