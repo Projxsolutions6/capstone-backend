@@ -29,6 +29,7 @@ Security applied at every create / view endpoint:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -52,10 +53,17 @@ from app.models import (
 from app.services.moderation import content_moderator
 from app.services.scam_detector import scam_detector
 from app.services.url_safety import url_safety_checker
+from app.websocket_manager import manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/stories", tags=["Stories"])
+
+
+def _generate_conversation_id(user_id_1: str, user_id_2: str) -> str:
+    """Generate a deterministic conversation ID from two user IDs (order-independent)."""
+    ids = sorted([user_id_1, user_id_2])
+    return hashlib.sha256(f"{ids[0]}:{ids[1]}".encode()).hexdigest()
 
 STORY_TTL_HOURS = 24
 
@@ -655,20 +663,60 @@ async def reply_to_story(
         )
 
     sender_id = str(current_user["_id"])
+    story_owner_id = story["user_id"]
     now = datetime.utcnow()
-    doc = {
+
+    # Persist into story_replies collection (existing behaviour)
+    reply_doc = {
         "story_id": story_id,
-        "story_owner_id": story["user_id"],
+        "story_owner_id": story_owner_id,
         "sender_id": sender_id,
         "content": reply.content,
         "created_at": now,
     }
-    result = await db.story_replies.insert_one(doc)
+    result = await db.story_replies.insert_one(reply_doc)
+    reply_id = str(result.inserted_id)
 
-    logger.info("Story reply %s on story %s by user %s", result.inserted_id, story_id, sender_id)
+    # --- Link reply into the conversation / messaging system ---
+    # Replying to your own story is a no-op for the conversation thread.
+    if sender_id != story_owner_id:
+        conversation_id = _generate_conversation_id(sender_id, story_owner_id)
+
+        message_doc = {
+            "conversation_id": conversation_id,
+            "sender_id": sender_id,
+            "receiver_id": story_owner_id,
+            "content": reply.content,
+            "story_id": story_id,          # marks this as a story-reply message
+            "story_reply_id": reply_id,
+            "timestamp": now,
+            "read": False,
+        }
+        await db.messages.insert_one(message_doc)
+
+        # Real-time delivery to the story owner if they are online
+        if manager.is_user_online(story_owner_id):
+            await manager.send_personal_message(
+                message={
+                    "type": "new_message",
+                    "data": {
+                        "conversation_id": conversation_id,
+                        "sender_id": sender_id,
+                        "receiver_id": story_owner_id,
+                        "content": reply.content,
+                        "story_id": story_id,
+                        "story_reply_id": reply_id,
+                        "timestamp": now.isoformat(),
+                        "read": False,
+                    },
+                },
+                user_id=story_owner_id,
+            )
+
+    logger.info("Story reply %s on story %s by user %s", reply_id, story_id, sender_id)
 
     return StoryReplyResponse(
-        id=str(result.inserted_id),
+        id=reply_id,
         story_id=story_id,
         sender_id=sender_id,
         sender_username=current_user.get("username", ""),

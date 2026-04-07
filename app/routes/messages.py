@@ -236,7 +236,8 @@ async def get_conversations(
                 "last_message": {
                     "content": last_msg["content"],
                     "timestamp": last_msg["timestamp"],
-                    "sender_id": last_msg["sender_id"]
+                    "sender_id": last_msg["sender_id"],
+                    "story_id": last_msg.get("story_id"),
                 },
                 "unread_count": conv["unread_count"]
             })
