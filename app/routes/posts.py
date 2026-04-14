@@ -545,6 +545,14 @@ async def create_comment(
     db = Depends(get_database)
 ):
     """Create a comment or reply"""
+    logger.info(
+        "create_comment called: post_id=%s user=%s parent_comment_id=%r content_preview=%r",
+        post_id,
+        str(current_user.get("_id")),
+        comment_data.parent_comment_id,
+        comment_data.content[:40],
+    )
+
     if not ObjectId.is_valid(post_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -664,10 +672,10 @@ async def get_comments(
                 detail="Invalid parent comment ID"
             )
         query["parent_comment_id"] = parent_id
-    else:
-        query["parent_comment_id"] = None
+    # When no parent_id is given, return ALL comments (parents + replies) as a
+    # flat list so the frontend can group them by parent_comment_id.
 
-    cursor = db.comments.find(query).sort("created_at", -1).limit(limit)
+    cursor = db.comments.find(query).sort("created_at", 1).limit(limit)
     comments = await cursor.to_list(length=limit)
 
     return [
