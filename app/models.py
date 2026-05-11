@@ -196,7 +196,7 @@ class MessageResponse(BaseModel):
     receiver_id: str
     content: Optional[str] = None
     post_id: Optional[str] = None
-    shared_post: Optional[Dict[str, Any]] = None
+    post: Optional[Dict[str, Any]] = None
     timestamp: datetime
     read: bool = False
 

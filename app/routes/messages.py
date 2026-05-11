@@ -55,7 +55,7 @@ async def send_message(
         )
 
     # Validate and fetch shared post if provided
-    shared_post_dict = None
+    post_dict = None
     if message_data.post_id:
         if not ObjectId.is_valid(message_data.post_id):
             raise HTTPException(
@@ -68,7 +68,7 @@ async def send_message(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Shared post not found"
             )
-        shared_post_dict = {
+        post_dict = {
             "id": str(post_doc["_id"]),
             "content": post_doc.get("content", ""),
             "media_urls": post_doc.get("media_urls", []),
@@ -116,7 +116,7 @@ async def send_message(
         "receiver_id": receiver_id,
         "content": message_data.content,
         "post_id": message_data.post_id,
-        "shared_post": shared_post_dict,
+        "post": post_dict,
         "timestamp": now.isoformat(),
         "read": False,
     }
@@ -136,7 +136,7 @@ async def send_message(
         receiver_id=receiver_id,
         content=message_data.content,
         post_id=message_data.post_id,
-        shared_post=shared_post_dict,
+        post=post_dict,
         timestamp=now,
         read=False,
     )
@@ -207,7 +207,7 @@ async def get_message_thread(
             receiver_id=msg["receiver_id"],
             content=msg.get("content"),
             post_id=msg.get("post_id"),
-            shared_post=post_map.get(msg["post_id"]) if msg.get("post_id") else None,
+            post=post_map.get(msg["post_id"]) if msg.get("post_id") else None,
             timestamp=msg["timestamp"],
             read=msg.get("read", False),
         )
