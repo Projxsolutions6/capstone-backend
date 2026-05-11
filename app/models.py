@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, validator
+from pydantic import BaseModel, EmailStr, Field, validator, root_validator
 from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime
 from bson import ObjectId
@@ -180,17 +180,26 @@ class CommentResponse(BaseModel):
 
 class MessageSend(BaseModel):
     receiver_id: str
-    content: str = Field(..., min_length=1, max_length=2000)
+    content: Optional[str] = Field(None, min_length=1, max_length=2000)
+    post_id: Optional[str] = None
+
+    @root_validator
+    def content_or_post_required(cls, values):
+        if not values.get("content") and not values.get("post_id"):
+            raise ValueError("Either content or post_id must be provided")
+        return values
 
 class MessageResponse(BaseModel):
     id: str
     conversation_id: str
     sender_id: str
     receiver_id: str
-    content: str
+    content: Optional[str] = None
+    post_id: Optional[str] = None
+    shared_post: Optional[Dict[str, Any]] = None
     timestamp: datetime
     read: bool = False
-    
+
     class Config:
         json_encoders = {ObjectId: str}
 
@@ -255,30 +264,30 @@ class RecommendationRequest(BaseModel):
 # ==================== Story Models ====================
 
 class StoryCreate(BaseModel):
-    """Create a new story (text, photo, or video)."""
+    """Create a new story (text, photo, video, or shared post)."""
     content_type: Literal["text", "photo", "video"]
     text_content: Optional[str] = Field(None, max_length=500)
-    media_url: Optional[str] = None           # Pre-uploaded Cloudinary URL
-    background_color: Optional[str] = "#000000"  # Hex colour for text stories
+    media_url: Optional[str] = None
+    background_color: Optional[str] = "#000000"
     font_style: Optional[str] = Field("default", pattern=r"^(default|bold|italic|script)$")
-
-    @validator("text_content")
-    def text_required_for_text_story(cls, v, values):
-        if values.get("content_type") == "text" and not v:
-            raise ValueError("text_content is required for text stories")
-        return v
-
-    @validator("media_url")
-    def media_required_for_media_story(cls, v, values):
-        if values.get("content_type") in ("photo", "video") and not v:
-            raise ValueError("media_url is required for photo/video stories")
-        return v
+    shared_post_id: Optional[str] = None
 
     @validator("background_color")
     def validate_hex_color(cls, v):
         if v and not v.startswith("#"):
             raise ValueError("background_color must be a hex colour (e.g. #000000)")
         return v
+
+    @root_validator
+    def check_content_requirements(cls, values):
+        if values.get("shared_post_id"):
+            return values
+        content_type = values.get("content_type")
+        if content_type == "text" and not values.get("text_content"):
+            raise ValueError("text_content is required for text stories")
+        if content_type in ("photo", "video") and not values.get("media_url"):
+            raise ValueError("media_url is required for photo/video stories")
+        return values
 
 
 class StoryResponse(BaseModel):
@@ -294,15 +303,17 @@ class StoryResponse(BaseModel):
     media_url: Optional[str] = None
     background_color: Optional[str] = "#000000"
     font_style: Optional[str] = "default"
+    shared_post_id: Optional[str] = None
+    shared_post: Optional[Dict[str, Any]] = None
     created_at: datetime
     expires_at: datetime
     view_count: int = 0
     reaction_count: int = 0
     like_count: int = 0
     reply_count: int = 0
-    has_viewed: bool = False                  # Whether the requesting user has viewed
-    has_liked: bool = False                   # Whether the requesting user has liked
-    url_warnings: List[Dict[str, Any]] = []  # Security: flagged URLs in text content
+    has_viewed: bool = False
+    has_liked: bool = False
+    url_warnings: List[Dict[str, Any]] = []
 
     class Config:
         json_encoders = {ObjectId: str}

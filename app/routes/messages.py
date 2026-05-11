@@ -29,9 +29,9 @@ async def send_message(
     db = Depends(get_database)
 ):
     """
-    Send a message
-    
-    Conversation Intelligence Pipeline:
+    Send a message. Supports plain text, shared posts, or both.
+
+    Conversation Intelligence Pipeline (text messages only):
     1. Normalize message content
     2. Classify signals (romantic, conflict, etc.)
     3. Store signals (privacy-preserving - no raw text)
@@ -39,77 +39,107 @@ async def send_message(
     """
     sender_id = str(current_user["_id"])
     receiver_id = message_data.receiver_id
-    
+
     # Validate receiver exists
     if not ObjectId.is_valid(receiver_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid receiver ID"
         )
-    
+
     receiver = await db.users.find_one({"_id": ObjectId(receiver_id)})
     if not receiver:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Receiver not found"
         )
-    
+
+    # Validate and fetch shared post if provided
+    shared_post_dict = None
+    if message_data.post_id:
+        if not ObjectId.is_valid(message_data.post_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid post_id"
+            )
+        post_doc = await db.posts.find_one({"_id": ObjectId(message_data.post_id)})
+        if not post_doc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Shared post not found"
+            )
+        shared_post_dict = {
+            "id": str(post_doc["_id"]),
+            "content": post_doc.get("content", ""),
+            "media_urls": post_doc.get("media_urls", []),
+            "is_anonymous": post_doc.get("is_anonymous", False),
+            "likes_count": post_doc.get("likes_count", 0),
+            "comments_count": post_doc.get("comments_count", 0),
+            "created_at": post_doc["created_at"].isoformat(),
+        }
+
     # Generate conversation ID
     conversation_id = generate_conversation_id(sender_id, receiver_id)
-    
+
     # Create message document
+    now = datetime.utcnow()
     message_doc = {
         "conversation_id": conversation_id,
         "sender_id": sender_id,
         "receiver_id": receiver_id,
         "content": message_data.content,
-        "timestamp": datetime.utcnow(),
-        "read": False
+        "post_id": message_data.post_id,
+        "timestamp": now,
+        "read": False,
     }
-    
-    # Insert message
+
     result = await db.messages.insert_one(message_doc)
-    
-    # CONVERSATION INTELLIGENCE PIPELINE
-    # Process message for signals (privacy-preserving)
-    signals = await conversation_intelligence.process_message(
-        conversation_id=conversation_id,
-        message=message_data.content
+
+    # Conversation intelligence pipeline — text messages only
+    signals = []
+    if message_data.content:
+        signals = await conversation_intelligence.process_message(
+            conversation_id=conversation_id,
+            message=message_data.content
+        )
+
+    logger.info(
+        "Message sent from %s to %s (post_id=%s, signals=%s)",
+        sender_id, receiver_id, message_data.post_id,
+        [s.signal for s in signals]
     )
-    
-    logger.info(f"Message sent from {sender_id} to {receiver_id}, signals detected: {[s.signal for s in signals]}")
-    
-    # Create response object
-    message_response = MessageResponse(
+
+    ws_payload = {
+        "id": str(result.inserted_id),
+        "conversation_id": conversation_id,
+        "sender_id": sender_id,
+        "receiver_id": receiver_id,
+        "content": message_data.content,
+        "post_id": message_data.post_id,
+        "shared_post": shared_post_dict,
+        "timestamp": now.isoformat(),
+        "read": False,
+    }
+
+    # Real-time delivery via WebSocket
+    if manager.is_user_online(receiver_id):
+        await manager.send_personal_message(
+            message={"type": "new_message", "data": ws_payload},
+            user_id=receiver_id
+        )
+        logger.info("Message delivered to %s via WebSocket", receiver_id)
+
+    return MessageResponse(
         id=str(result.inserted_id),
         conversation_id=conversation_id,
         sender_id=sender_id,
         receiver_id=receiver_id,
         content=message_data.content,
-        timestamp=message_doc["timestamp"],
-        read=False
+        post_id=message_data.post_id,
+        shared_post=shared_post_dict,
+        timestamp=now,
+        read=False,
     )
-    
-    # REAL-TIME DELIVERY: Send message to receiver via WebSocket if online
-    if manager.is_user_online(receiver_id):
-        await manager.send_personal_message(
-            message={
-                "type": "new_message",
-                "data": {
-                    "id": str(result.inserted_id),
-                    "conversation_id": conversation_id,
-                    "sender_id": sender_id,
-                    "receiver_id": receiver_id,
-                    "content": message_data.content,
-                    "timestamp": message_doc["timestamp"].isoformat(),
-                    "read": False
-                }
-            },
-            user_id=receiver_id
-        )
-        logger.info(f"Message delivered to {receiver_id} via WebSocket")
-    
-    return message_response
 
 @router.get("/thread/{other_user_id}", response_model=List[MessageResponse])
 async def get_message_thread(
@@ -148,16 +178,38 @@ async def get_message_thread(
     
     # Reverse to chronological order
     messages = list(reversed(messages))
-    
+
+    # Batch-fetch any shared posts referenced in this thread
+    post_ids = list({
+        msg["post_id"] for msg in messages
+        if msg.get("post_id") and ObjectId.is_valid(msg["post_id"])
+    })
+    post_map: dict = {}
+    if post_ids:
+        cursor = db.posts.find({"_id": {"$in": [ObjectId(pid) for pid in post_ids]}})
+        post_docs = await cursor.to_list(length=len(post_ids))
+        for p in post_docs:
+            post_map[str(p["_id"])] = {
+                "id": str(p["_id"]),
+                "content": p.get("content", ""),
+                "media_urls": p.get("media_urls", []),
+                "is_anonymous": p.get("is_anonymous", False),
+                "likes_count": p.get("likes_count", 0),
+                "comments_count": p.get("comments_count", 0),
+                "created_at": p["created_at"].isoformat(),
+            }
+
     return [
         MessageResponse(
             id=str(msg["_id"]),
             conversation_id=msg["conversation_id"],
             sender_id=msg["sender_id"],
             receiver_id=msg["receiver_id"],
-            content=msg["content"],
+            content=msg.get("content"),
+            post_id=msg.get("post_id"),
+            shared_post=post_map.get(msg["post_id"]) if msg.get("post_id") else None,
             timestamp=msg["timestamp"],
-            read=msg.get("read", False)
+            read=msg.get("read", False),
         )
         for msg in messages
     ]
@@ -234,10 +286,11 @@ async def get_conversations(
                     "profile_picture": other_user.get("profile_picture")
                 },
                 "last_message": {
-                    "content": last_msg["content"],
+                    "content": last_msg.get("content"),
                     "timestamp": last_msg["timestamp"],
                     "sender_id": last_msg["sender_id"],
                     "story_id": last_msg.get("story_id"),
+                    "post_id": last_msg.get("post_id"),
                 },
                 "unread_count": conv["unread_count"]
             })

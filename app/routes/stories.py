@@ -106,6 +106,22 @@ async def _build_story_response(
     like_count = await db.story_likes.count_documents({"story_id": story_id})
     reply_count = await db.story_replies.count_documents({"story_id": story_id})
 
+    # Fetch shared post data if this story is a post share
+    shared_post_id = story.get("shared_post_id")
+    shared_post_dict = None
+    if shared_post_id and ObjectId.is_valid(shared_post_id):
+        post_doc = await db.posts.find_one({"_id": ObjectId(shared_post_id)})
+        if post_doc:
+            shared_post_dict = {
+                "id": str(post_doc["_id"]),
+                "content": post_doc.get("content", ""),
+                "media_urls": post_doc.get("media_urls", []),
+                "is_anonymous": post_doc.get("is_anonymous", False),
+                "likes_count": post_doc.get("likes_count", 0),
+                "comments_count": post_doc.get("comments_count", 0),
+                "created_at": post_doc["created_at"].isoformat(),
+            }
+
     return StoryResponse(
         id=story_id,
         user_id=str(story["user_id"]),
@@ -118,6 +134,8 @@ async def _build_story_response(
         media_url=story.get("media_url"),
         background_color=story.get("background_color", "#000000"),
         font_style=story.get("font_style", "default"),
+        shared_post_id=shared_post_id,
+        shared_post=shared_post_dict,
         created_at=story["created_at"],
         expires_at=story["expires_at"],
         view_count=story.get("view_count", 0),
@@ -150,6 +168,20 @@ async def create_story(
     user_id = str(current_user["_id"])
     now = datetime.utcnow()
 
+    # ── Validate shared post (if provided) ─────────────────────────────────────
+    if story_data.shared_post_id:
+        if not ObjectId.is_valid(story_data.shared_post_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid shared_post_id"
+            )
+        post_exists = await db.posts.find_one({"_id": ObjectId(story_data.shared_post_id)})
+        if not post_exists:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Shared post not found"
+            )
+
     # ── Content moderation ─────────────────────────────────────────────────────
     text_to_check = story_data.text_content or ""
     if text_to_check:
@@ -176,6 +208,7 @@ async def create_story(
         "media_url": story_data.media_url,
         "background_color": story_data.background_color,
         "font_style": story_data.font_style,
+        "shared_post_id": story_data.shared_post_id,
         "created_at": now,
         "expires_at": now + timedelta(hours=STORY_TTL_HOURS),
         "view_count": 0,
@@ -333,6 +366,7 @@ async def get_stories_feed(
                     media_url=story.get("media_url"),
                     background_color=story.get("background_color", "#000000"),
                     font_style=story.get("font_style", "default"),
+                    shared_post_id=story.get("shared_post_id"),
                     created_at=story["created_at"],
                     expires_at=story["expires_at"],
                     view_count=story.get("view_count", 0),
