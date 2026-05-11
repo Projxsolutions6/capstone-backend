@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, validator, root_validator
+from pydantic import BaseModel, EmailStr, Field, validator, model_validator
 from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime
 from bson import ObjectId
@@ -183,11 +183,11 @@ class MessageSend(BaseModel):
     content: Optional[str] = Field(None, min_length=1, max_length=2000)
     post_id: Optional[str] = None
 
-    @root_validator
-    def content_or_post_required(cls, values):
-        if not values.get("content") and not values.get("post_id"):
+    @model_validator(mode='after')
+    def content_or_post_required(self):
+        if not self.content and not self.post_id:
             raise ValueError("Either content or post_id must be provided")
-        return values
+        return self
 
 class MessageResponse(BaseModel):
     id: str
@@ -278,16 +278,15 @@ class StoryCreate(BaseModel):
             raise ValueError("background_color must be a hex colour (e.g. #000000)")
         return v
 
-    @root_validator
-    def check_content_requirements(cls, values):
-        if values.get("shared_post_id"):
-            return values
-        content_type = values.get("content_type")
-        if content_type == "text" and not values.get("text_content"):
+    @model_validator(mode='after')
+    def check_content_requirements(self):
+        if self.shared_post_id:
+            return self
+        if self.content_type == "text" and not self.text_content:
             raise ValueError("text_content is required for text stories")
-        if content_type in ("photo", "video") and not values.get("media_url"):
+        if self.content_type in ("photo", "video") and not self.media_url:
             raise ValueError("media_url is required for photo/video stories")
-        return values
+        return self
 
 
 class StoryResponse(BaseModel):
