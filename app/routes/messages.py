@@ -179,6 +179,14 @@ async def get_message_thread(
     # Reverse to chronological order
     messages = list(reversed(messages))
 
+    # Batch-fetch profile pictures for both participants
+    participant_ids = [ObjectId(current_user_id), ObjectId(other_user_id)]
+    user_docs = await db.users.find(
+        {"_id": {"$in": participant_ids}},
+        {"_id": 1, "profile_picture": 1}
+    ).to_list(length=2)
+    profile_pic_map = {str(u["_id"]): u.get("profile_picture") for u in user_docs}
+
     # Batch-fetch any shared posts referenced in this thread
     post_ids = list({
         msg["post_id"] for msg in messages
@@ -208,6 +216,7 @@ async def get_message_thread(
             content=msg.get("content"),
             post_id=msg.get("post_id"),
             post=post_map.get(msg["post_id"]) if msg.get("post_id") else None,
+            sender_profile_picture=profile_pic_map.get(msg["sender_id"]),
             timestamp=msg["timestamp"],
             read=msg.get("read", False),
         )

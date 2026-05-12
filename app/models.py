@@ -197,6 +197,7 @@ class MessageResponse(BaseModel):
     content: Optional[str] = None
     post_id: Optional[str] = None
     post: Optional[Dict[str, Any]] = None
+    sender_profile_picture: Optional[str] = None
     timestamp: datetime
     read: bool = False
 
