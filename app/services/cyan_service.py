@@ -152,16 +152,52 @@ _LEAK_INDICATORS: List[str] = [
 
 # ── Mood-adaptive fallback replies (used only when Gemini is unavailable) ───────
 
-_FALLBACKS: Dict[str, str] = {
-    "sad":      "I hear you. Whatever you're carrying right now — you don't have to carry it alone.",
-    "lonely":   "You reached out, and that took something. I'm genuinely here — what's been going on?",
-    "anxious":  "Take a breath. You don't have to figure it all out right now. What's the one thing weighing on you most?",
-    "angry":    "That frustration is valid. Something clearly got under your skin — what happened?",
-    "tired":    "You've been pushing hard. It's okay to stop for a minute. What's been draining you?",
-    "confused": "Let's slow down and work through it together. What part feels most unclear right now?",
-    "happy":    "That energy is everything — I love it! Tell me more about what's got you feeling this way.",
-    "hopeful":  "That hope is real, and it matters. What's got you feeling good about things?",
-    "neutral":  "I'm listening. What's on your mind today?",
+_FALLBACKS: Dict[str, List[str]] = {
+    "sad":      [
+        "I hear you. Whatever you're carrying right now — you don't have to carry it alone.",
+        "That sounds really heavy. What's been the hardest part of it?",
+        "You don't have to have the words right now. I'm just here with you.",
+    ],
+    "lonely":   [
+        "You reached out, and that took something. I'm genuinely here — what's been going on?",
+        "Feeling alone in something is one of the hardest things. What's making you feel that way lately?",
+        "I'm glad you're here. Tell me what's been on your mind.",
+    ],
+    "anxious":  [
+        "Take a breath. You don't have to figure it all out right now. What's weighing on you most?",
+        "Anxiety has a way of making everything feel urgent at once. What's the biggest thing right now?",
+        "You're safe here. What's been making you feel this way?",
+    ],
+    "angry":    [
+        "That frustration is valid. Something clearly got under your skin — what happened?",
+        "It's okay to be angry. What set this off?",
+        "You don't have to hold that in. What's going on?",
+    ],
+    "tired":    [
+        "You've been pushing hard. It's okay to stop for a minute. What's been draining you?",
+        "Tired can mean so many things. Is it physical, or is something else wearing you down?",
+        "Rest isn't giving up — it's necessary. What's been going on?",
+    ],
+    "confused": [
+        "Let's slow down and work through it together. What part feels most unclear right now?",
+        "Confusion usually means you're in the middle of something real. What's tangled up for you?",
+        "We can take it one piece at a time. What's the first thing that's not making sense?",
+    ],
+    "happy":    [
+        "That energy is everything — I love it! Tell me more about what's got you feeling this way.",
+        "Love to hear that! What happened?",
+        "That's genuinely great — what's going well?",
+    ],
+    "hopeful":  [
+        "That hope is real, and it matters. What's got you feeling good about things?",
+        "Optimism is powerful. What's changed for you?",
+        "Hold onto that. What's making you hopeful right now?",
+    ],
+    "neutral":  [
+        "What's on your mind?",
+        "Tell me more — I'm listening.",
+        "I'm here. What's going on with you today?",
+    ],
 }
 
 # ── How many history turns to send to Gemini ───────────────────────────────────
@@ -264,7 +300,12 @@ class CyanService:
 
     # ── Mood detection ─────────────────────────────────────────────────────────
 
-    def detect_mood(self, text: str) -> str:
+    def detect_mood(self, text: str, history: Optional[List[Dict]] = None) -> str:
+        """
+        Detect dominant mood. For short messages (≤ 3 words) with no keyword
+        hits, inherit the last known mood from history instead of defaulting
+        to neutral — prevents a one-word follow-up answer from losing context.
+        """
         lower = text.lower()
         scores: Dict[str, int] = {mood: 0 for mood in _MOOD_KEYWORDS}
         for mood, keywords in _MOOD_KEYWORDS.items():
@@ -272,7 +313,73 @@ class CyanService:
                 if kw in lower:
                     scores[mood] += 1
         best = max(scores, key=lambda m: scores[m])
-        return best if scores[best] > 0 else "neutral"
+
+        if scores[best] > 0:
+            return best
+
+        # Short follow-up with no keywords → inherit from history
+        if history and len(text.split()) <= 3:
+            for turn in reversed(history):
+                if turn.get("role") == "user" and turn.get("mood") and turn["mood"] != "neutral":
+                    return turn["mood"]
+
+        return "neutral"
+
+    # ── Short message augmentation ─────────────────────────────────────────────
+
+    @staticmethod
+    def _augment_short_message(user_message: str, history: List[Dict]) -> str:
+        """
+        When the user sends a very short answer (≤ 3 words), wrap it with
+        context so Gemini understands it's a direct reply to the previous
+        question — not a standalone opener.
+
+        e.g. "school" becomes:
+        "[Continuing the conversation — the user answered 'school' to your
+         last question. Acknowledge it specifically and build on it.]"
+        """
+        if len(user_message.split()) > 3:
+            return user_message
+
+        # Find the last Cyan question in history
+        last_cyan = None
+        for turn in reversed(history):
+            if turn.get("role") == "cyan":
+                last_cyan = turn.get("content", "").strip()
+                break
+
+        if not last_cyan:
+            return user_message
+
+        return (
+            f'[The user replied "{user_message}" to your previous message. '
+            f'This is a direct continuation. Do NOT ask what\'s on their mind — '
+            f'you already know: they just told you. '
+            f'Respond specifically to "{user_message}" in the context of what came before.]'
+        )
+
+    # ── Context-aware fallback ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _contextual_fallback(mood: str, user_message: str, recent_cyan_replies: List[str]) -> str:
+        """
+        Pick a fallback that (a) references what the user said and
+        (b) hasn't been used recently.
+        """
+        options = _FALLBACKS.get(mood, _FALLBACKS["neutral"])
+
+        # Filter out any option that starts the same way as a recent reply
+        recent_starts = {r[:30].lower() for r in recent_cyan_replies}
+        fresh = [o for o in options if o[:30].lower() not in recent_starts]
+        pool = fresh if fresh else options
+
+        # If the message is short and meaningful, prepend it to the fallback
+        if len(user_message.split()) <= 3 and user_message.strip():
+            word = user_message.strip().capitalize()
+            base = pool[0]
+            return f"{word} — {base[0].lower()}{base[1:]}"
+
+        return pool[0]
 
     # ── Security ───────────────────────────────────────────────────────────────
 
@@ -334,41 +441,44 @@ class CyanService:
             await self._save_turns(db, conversation_id, user_message, reply, mood)
             return reply, mood
 
-        # 2. Local mood detection
-        mood = self.detect_mood(user_message)
+        # 2. Mood detection — inherits from history for short follow-up messages
+        mood = self.detect_mood(user_message, history)
 
-        # 3. API check
-        if not self._ensure_api():
-            reply = _FALLBACKS.get(mood, _FALLBACKS["neutral"])
-            await self._save_turns(db, conversation_id, user_message, reply, mood)
-            return reply, mood
-
-        # 4. Extract recent Cyan replies for anti-repetition
+        # 3. Extract recent Cyan replies (used for anti-repetition + smart fallback)
         recent_cyan_replies = [
             t["content"] for t in history if t.get("role") == "cyan"
         ][-3:]
 
-        # 5. Build system prompt (mood + anti-repetition injected)
-        system_prompt = _build_system_prompt(mood, recent_cyan_replies)
-
-        # 6. Build Gemini-format history (excludes current message)
-        gemini_history = self._to_gemini_history(history)
-
-        # 7. Create model + chat session
-        try:
-            model = self._make_model(system_prompt)
-            chat_session = model.start_chat(history=gemini_history)
-            response = chat_session.send_message(user_message)
-            raw = response.text
-        except Exception as exc:
-            logger.error("CyanService: Gemini call failed — %s", exc)
-            reply = _FALLBACKS.get(mood, _FALLBACKS["neutral"])
+        # 4. API check
+        if not self._ensure_api():
+            reply = self._contextual_fallback(mood, user_message, recent_cyan_replies)
             await self._save_turns(db, conversation_id, user_message, reply, mood)
             return reply, mood
 
-        # 8. Validate output
+        # 5. Augment short messages with conversation context
+        gemini_message = self._augment_short_message(user_message, history)
+
+        # 6. Build system prompt (mood + anti-repetition injected)
+        system_prompt = _build_system_prompt(mood, recent_cyan_replies)
+
+        # 7. Build Gemini-format history (excludes current message)
+        gemini_history = self._to_gemini_history(history)
+
+        # 8. Create model + chat session
+        try:
+            model = self._make_model(system_prompt)
+            chat_session = model.start_chat(history=gemini_history)
+            response = chat_session.send_message(gemini_message)
+            raw = response.text
+        except Exception as exc:
+            logger.error("CyanService: Gemini call failed — %s", exc)
+            reply = self._contextual_fallback(mood, user_message, recent_cyan_replies)
+            await self._save_turns(db, conversation_id, user_message, reply, mood)
+            return reply, mood
+
+        # 9. Validate output
         validated = self._validate_output(raw)
-        reply = validated if validated else _FALLBACKS.get(mood, _FALLBACKS["neutral"])
+        reply = validated if validated else self._contextual_fallback(mood, user_message, recent_cyan_replies)
 
         # 9. Persist
         await self._save_turns(db, conversation_id, user_message, reply, mood)
