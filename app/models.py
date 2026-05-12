@@ -195,8 +195,11 @@ class MessageResponse(BaseModel):
     sender_id: str
     receiver_id: str
     content: Optional[str] = None
+    type: str = "message"           # "message" | "post_share" | "story_reply"
     post_id: Optional[str] = None
     post: Optional[Dict[str, Any]] = None
+    story_id: Optional[str] = None
+    story_reply_id: Optional[str] = None
     sender_profile_picture: Optional[str] = None
     timestamp: datetime
     read: bool = False

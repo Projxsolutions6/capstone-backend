@@ -115,6 +115,7 @@ async def send_message(
         "sender_id": sender_id,
         "receiver_id": receiver_id,
         "content": message_data.content,
+        "type": "post_share" if message_data.post_id else "message",
         "post_id": message_data.post_id,
         "post": post_dict,
         "timestamp": now.isoformat(),
@@ -214,8 +215,15 @@ async def get_message_thread(
             sender_id=msg["sender_id"],
             receiver_id=msg["receiver_id"],
             content=msg.get("content"),
+            type=(
+                "story_reply" if msg.get("story_id")
+                else "post_share" if msg.get("post_id")
+                else "message"
+            ),
             post_id=msg.get("post_id"),
             post=post_map.get(msg["post_id"]) if msg.get("post_id") else None,
+            story_id=msg.get("story_id"),
+            story_reply_id=msg.get("story_reply_id"),
             sender_profile_picture=profile_pic_map.get(msg["sender_id"]),
             timestamp=msg["timestamp"],
             read=msg.get("read", False),
