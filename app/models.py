@@ -241,6 +241,26 @@ class AISuggestionsResponse(BaseModel):
     suggestions: List[AISuggestion]
     conversation_state: ConversationState
 
+# ==================== Cyan AI Companion Models ====================
+
+class CyanChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=1000)
+
+class CyanChatResponse(BaseModel):
+    reply: str
+    mood_detected: str
+    conversation_id: str
+
+class CyanTurn(BaseModel):
+    role: str               # "user" | "cyan"
+    content: str
+    mood: Optional[str] = None
+    timestamp: datetime
+
+class CyanHistoryResponse(BaseModel):
+    conversation_id: str
+    turns: List[CyanTurn]
+
 # ==================== ML & Feed Models ====================
 
 class InteractionCreate(BaseModel):

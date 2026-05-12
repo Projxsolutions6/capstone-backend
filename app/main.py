@@ -44,7 +44,7 @@ class LoggingMiddleware:
 
 from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection
-from app.routes import auth, posts, messages, ai, ml, users, stories, security
+from app.routes import auth, posts, messages, ai, ml, users, stories, security, cyan
 from app.waf import WAFMiddleware
 from app.size_limiter import RequestSizeLimiter
 from app.secure_logging import SecureLoggingMiddleware
@@ -159,6 +159,7 @@ app.include_router(ai.router, prefix=API_PREFIX)
 app.include_router(ml.router, prefix=API_PREFIX)
 app.include_router(stories.router, prefix=API_PREFIX)
 app.include_router(security.router, prefix=API_PREFIX)
+app.include_router(cyan.router, prefix=API_PREFIX)
 
 # Root endpoint
 @app.get("/")
