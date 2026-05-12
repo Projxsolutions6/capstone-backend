@@ -426,34 +426,63 @@ async def like_post(
             detail="Post not found"
         )
 
-    likes = post.get("likes", [])
-    if user_id in likes:
-        # Unlike
-        await db.posts.update_one(
-            {"_id": ObjectId(post_id)},
-            {
-                "$pull": {"likes": user_id},
-                "$inc": {"likes_count": -1}
-            }
-        )
-        action = "unliked"
+    if is_anonymous:
+        # Anonymous likes: stored in a separate private collection — never in the post document
+        existing_anon_like = await db.post_anon_likes.find_one({
+            "post_id": post_id,
+            "user_id": user_id
+        })
+        if existing_anon_like:
+            # Unlike: remove from private collection + decrement count
+            await db.post_anon_likes.delete_one({"_id": existing_anon_like["_id"]})
+            await db.posts.update_one(
+                {"_id": ObjectId(post_id)},
+                {"$inc": {"likes_count": -1}}
+            )
+            action = "unliked"
+        else:
+            # Like: insert into private collection (no user_id in post doc) + increment count
+            await db.post_anon_likes.insert_one({
+                "post_id": post_id,
+                "user_id": user_id,
+                "created_at": datetime.utcnow()
+            })
+            await db.posts.update_one(
+                {"_id": ObjectId(post_id)},
+                {"$inc": {"likes_count": 1}}
+            )
+            action = "liked"
+            await ml_engine.record_interaction(
+                user_id=user_id,
+                post_id=post_id,
+                interaction_type="like"
+            )
     else:
-        # Like
-        await db.posts.update_one(
-            {"_id": ObjectId(post_id)},
-            {
-                "$addToSet": {"likes": user_id},
-                "$inc": {"likes_count": 1}
-            }
-        )
-        action = "liked"
-
-        # Record interaction for ML
-        await ml_engine.record_interaction(
-            user_id=user_id,
-            post_id=post_id,
-            interaction_type="like"
-        )
+        # Public likes: stored in the post's likes array (visible who liked)
+        likes = post.get("likes", [])
+        if user_id in likes:
+            await db.posts.update_one(
+                {"_id": ObjectId(post_id)},
+                {
+                    "$pull": {"likes": user_id},
+                    "$inc": {"likes_count": -1}
+                }
+            )
+            action = "unliked"
+        else:
+            await db.posts.update_one(
+                {"_id": ObjectId(post_id)},
+                {
+                    "$addToSet": {"likes": user_id},
+                    "$inc": {"likes_count": 1}
+                }
+            )
+            action = "liked"
+            await ml_engine.record_interaction(
+                user_id=user_id,
+                post_id=post_id,
+                interaction_type="like"
+            )
 
     return {
         "message": f"Post {action}",
@@ -738,27 +767,51 @@ async def like_comment(
             detail="Comment not found"
         )
 
-    likes = comment.get("likes", [])
-    if user_id in likes:
-        # Unlike
-        await db.comments.update_one(
-            {"_id": ObjectId(comment_id)},
-            {
-                "$pull": {"likes": user_id},
-                "$inc": {"likes_count": -1}
-            }
-        )
-        action = "unliked"
+    if is_anonymous:
+        # Anonymous likes: stored in a separate private collection — not in the comment document
+        existing_anon_like = await db.comment_anon_likes.find_one({
+            "comment_id": comment_id,
+            "user_id": user_id
+        })
+        if existing_anon_like:
+            await db.comment_anon_likes.delete_one({"_id": existing_anon_like["_id"]})
+            await db.comments.update_one(
+                {"_id": ObjectId(comment_id)},
+                {"$inc": {"likes_count": -1}}
+            )
+            action = "unliked"
+        else:
+            await db.comment_anon_likes.insert_one({
+                "comment_id": comment_id,
+                "user_id": user_id,
+                "created_at": datetime.utcnow()
+            })
+            await db.comments.update_one(
+                {"_id": ObjectId(comment_id)},
+                {"$inc": {"likes_count": 1}}
+            )
+            action = "liked"
     else:
-        # Like
-        await db.comments.update_one(
-            {"_id": ObjectId(comment_id)},
-            {
-                "$addToSet": {"likes": user_id},
-                "$inc": {"likes_count": 1}
-            }
-        )
-        action = "liked"
+        # Public likes: stored in the comment's likes array
+        likes = comment.get("likes", [])
+        if user_id in likes:
+            await db.comments.update_one(
+                {"_id": ObjectId(comment_id)},
+                {
+                    "$pull": {"likes": user_id},
+                    "$inc": {"likes_count": -1}
+                }
+            )
+            action = "unliked"
+        else:
+            await db.comments.update_one(
+                {"_id": ObjectId(comment_id)},
+                {
+                    "$addToSet": {"likes": user_id},
+                    "$inc": {"likes_count": 1}
+                }
+            )
+            action = "liked"
 
     return {
         "message": f"Comment {action}",

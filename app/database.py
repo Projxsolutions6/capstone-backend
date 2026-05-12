@@ -110,6 +110,13 @@ async def create_indexes():
         await db.db.follows.create_index("follower_id")
         await db.db.follows.create_index("following_id")
 
+        # Anonymous likes — private collections, never exposed via API
+        # Stores anon like deduplication without embedding user_id in public post/comment docs
+        await db.db.post_anon_likes.create_index([("post_id", 1), ("user_id", 1)], unique=True)
+        await db.db.post_anon_likes.create_index("post_id")
+        await db.db.comment_anon_likes.create_index([("comment_id", 1), ("user_id", 1)], unique=True)
+        await db.db.comment_anon_likes.create_index("comment_id")
+
         logger.info("Database indexes created successfully")
         
     except Exception as e:
