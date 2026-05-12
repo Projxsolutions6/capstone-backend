@@ -595,22 +595,34 @@ async def create_comment(
     else:
         is_anonymous = current_user.get("active_mode") == "anonymous"
 
-    # Create comment
-    comment_doc = {
-        "post_id": post_id,
-        "user_id": user_id,
-        "username": current_user["username"],
-        "full_name": current_user["full_name"],
-        "profile_picture": current_user.get("profile_picture"),
-        "is_verified": current_user.get("is_verified", False),
-        "content": comment_data.content,
-        "is_anonymous": is_anonymous,
-        "parent_comment_id": comment_data.parent_comment_id,
-        "replies_count": 0,
-        "likes": [],
-        "likes_count": 0,
-        "created_at": datetime.utcnow()
-    }
+    # Create comment — strip all identity fields when anonymous
+    if is_anonymous:
+        comment_doc = {
+            "post_id": post_id,
+            "content": comment_data.content,
+            "is_anonymous": True,
+            "parent_comment_id": comment_data.parent_comment_id,
+            "replies_count": 0,
+            "likes": [],
+            "likes_count": 0,
+            "created_at": datetime.utcnow()
+        }
+    else:
+        comment_doc = {
+            "post_id": post_id,
+            "user_id": user_id,
+            "username": current_user["username"],
+            "full_name": current_user["full_name"],
+            "profile_picture": current_user.get("profile_picture"),
+            "is_verified": current_user.get("is_verified", False),
+            "content": comment_data.content,
+            "is_anonymous": False,
+            "parent_comment_id": comment_data.parent_comment_id,
+            "replies_count": 0,
+            "likes": [],
+            "likes_count": 0,
+            "created_at": datetime.utcnow()
+        }
 
     result = await db.comments.insert_one(comment_doc)
 
