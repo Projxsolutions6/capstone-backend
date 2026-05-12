@@ -34,12 +34,13 @@ async def get_ai_suggestions(
     - Privacy-preserving (uses signals, not raw messages)
     - Prompt injection protection
     """
-    # Check if AI assist is enabled for user
+    # Auto-enable AI assist on first use if not already enabled
     if not current_user.get("ai_assist_enabled", False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="AI assistance not enabled. Enable in settings first."
+        await db.users.update_one(
+            {"_id": current_user["_id"]},
+            {"$set": {"ai_assist_enabled": True}}
         )
+        logger.info(f"AI assistance auto-enabled for user {current_user.get('username')}")
     
     # Rate limiting (prevent cost explosion)
     await check_ai_request_limit(request, str(current_user["_id"]))
