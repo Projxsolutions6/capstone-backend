@@ -118,7 +118,7 @@ class GeminiSecure:
             from app.config import settings
 
             genai.configure(api_key=settings.GEMINI_API_KEY)
-            self._model = genai.GenerativeModel('gemini-pro')
+            self._model = genai.GenerativeModel('gemini-1.5-flash')
             logger.info("GeminiSecure: model initialised")
             return True
         except Exception as exc:

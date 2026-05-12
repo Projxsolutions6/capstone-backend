@@ -137,7 +137,7 @@ async def get_ai_status(
     """Get AI assistance status for current user"""
     return {
         "ai_assist_enabled": current_user.get("ai_assist_enabled", False),
-        "model": "gemini-pro",
+        "model": "gemini-1.5-flash",
         "features": [
             "Context-aware suggestions",
             "Conversation state analysis",
